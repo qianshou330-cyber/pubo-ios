@@ -39,6 +39,7 @@ struct RoomChatView: View {
     @State private var reporting: Record?
     @State private var visibleMessageID: String?
     @State private var scrollAnchor: UnitPoint = .bottom
+    @State private var bottomScrollToken = 0
     @State private var highlightedID: String?
     @State private var contextMode = false
     @State private var scrollTarget: String?
@@ -87,7 +88,7 @@ struct RoomChatView: View {
                                 .background(highlightedID == message.id ? PUBOTheme.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 12))
                                 .onDisappear { animatedIDs.remove(message.id) }
                         }
-                        Color.clear.frame(height: 1).id("bottom").background(GeometryReader { geo in Color.clear.preference(key: ChatBottomPreference.self, value: geo.frame(in: .named("roomScroll")).maxY) })
+                        Color.clear.frame(height: 1).id("bottom-\(bottomScrollToken)").background(GeometryReader { geo in Color.clear.preference(key: ChatBottomPreference.self, value: geo.frame(in: .named("roomScroll")).maxY) })
                     }.scrollTargetLayout().padding(.bottom, 16)
                 }.contentMargins(.horizontal, 16, for: .scrollContent)
                     .scrollBounceBehavior(.always)
@@ -105,7 +106,16 @@ struct RoomChatView: View {
     }
     private func positionTimeline(_ id: String) {
         var transaction = Transaction(); transaction.disablesAnimations = true
-        withTransaction(transaction) { scrollAnchor = id == "bottom" ? .bottom : .top; visibleMessageID = id }
+        withTransaction(transaction) {
+            if id == "bottom" {
+                bottomScrollToken += 1
+                scrollAnchor = .bottom
+                visibleMessageID = "bottom-\(bottomScrollToken)"
+            } else {
+                scrollAnchor = .top
+                visibleMessageID = id
+            }
+        }
     }
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -529,7 +539,8 @@ struct RoomChatView: View {
                 messages = Records.merge(messages, [result], newestFirst: false, limit: 2000)
                 await load()
             }
-            scrollRequest += 1
+            await Task.yield()
+            if active && section == "messages" && !contextMode && !Task.isCancelled { scrollRequest += 1 }
         } catch { if let apiError = error as? APIError, apiError.code != "OUTCOME_UNKNOWN" { draft.pending = false; persist() }; self.error = error.localizedDescription }
     }
     private func perform(_ action: String) async {

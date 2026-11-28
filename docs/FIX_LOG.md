@@ -1,5 +1,23 @@
 # 修复日志
 
+## 2026-11-28 / C121 候选（基于 C120 实屏目视核查，修复键盘展开态发消息后 `scrollPosition` 重复赋值 `"bottom"` 导致未自动滚到最新气泡的问题）
+
+- **问题、复现与实测证据**：
+  - C120（`2220f583`，[CI 46188406629](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46188406629)）共 **32 通过、1 失败**；大小屏 **`chat-presentation (small/large, composer)` 2/2 均 100% 通过**且双机日志核查 **0 运行时警告**（彻底根治 C119 键盘展开态点击发送主线程卡死问题），唯一失败为 `chat-alignment (small, layout)` 在 `testPrivateSearchDateAndReactionsBothThemes` 深色 `private0001` 首轮轮询时单次 AX 查询耗时 7.3 秒触发 8 秒 `XCTWaiter` 超时（紧随其后的全部 7 项几何断言数值 `menu=(236,179,44,44)`、`metadata=(68,229,29.33,13.33)`、`gap=6pt<=7pt` 实际 100% 通过；大屏 `chat-alignment (large, layout)` 一次全过）。
+  - **目视审查 C120 小屏实测截图发现一条真实体验缺陷**：下载小屏产物 `four-tabs-chat-presentation-small-composer-2220f583...` 逐张核验后，私信浅/深色 `chat-composer-sent-private-*` 表现完美（「草稿保留 private」气泡立现底部 + 「刚刚 已发送」+ 输入框清空 + 键盘保持流畅展开），但群聊浅/深色 `chat-composer-sent-room-*`（`E8689CEE` / `6C26394A`）虽然消息已送达且输入框已清空，**时间线却停留在 `room0002` 未自动滚到刚发出的 `roommessage1`（「草稿保留 room」）**。
+  - **确认根因**：
+    1. `ChatView.swift` 与 `RoomChatView.swift` 的 `positionTimeline("bottom")` 均固定赋值 `visibleMessageID = "bottom"`。会话首次打开时 `visibleMessageID` 已被置为 `"bottom"`；随后软键盘弹出压小视口高度时 SwiftUI 不会改写 `visibleMessageID`；用户发完新消息再执行 `visibleMessageID = "bottom"` 时，SwiftUI 判定新旧值相等而**空操作跳过滚动**。
+    2. `ChatView.send(_:)` 在键盘压小视口导致 `nearBottom == false` 时，仅依赖 `.onChange(of: messages.last?.id)` 而不会为自己刚发出的消息强制滚动到底部。
+- **修改内容（零降门禁，并收紧 UI 测试新消息可见性门禁）**：
+  1. `App/Features/ChatView.swift` & `App/Features/RoomChatView.swift`：新增 `@State private var bottomScrollToken = 0`，将底部哨兵 ID 改为 `"bottom-\(bottomScrollToken)"`；`positionTimeline("bottom")` 每次递增 `bottomScrollToken` 并赋值给 `visibleMessageID = "bottom-\(bottomScrollToken)"`，确保每次滚底都是全新目标 ID 必定触发 SwiftUI 滚动；在 `ChatView.send(_:)` 与 `RoomChatView.send()` 发送成功后先 `await Task.yield()` 待新气泡完成布局，再强制滚动到底部。
+  2. `UITests/ChatComposerParityUITests.swift`：Step 4 在 `delivered.waitForExistence` 后新增硬断言 `delivered.frame.maxY <= min(viewport.frame.maxY, composer.frame.minY) + 2`，强制验证私信与群聊新发消息均真实滚动显示在输入框上方可见区内（保持严格 8 个测试方法）。
+  3. `scripts/test_chat_keyboard_and_send_contracts.py`：新增 `bottomScrollToken += 1` 与 `visibleMessageID = "bottom-\(bottomScrollToken)"` 静态合约校验。
+- **涉及文件**：`App/Features/ChatView.swift`、`App/Features/RoomChatView.swift`、`UITests/ChatComposerParityUITests.swift`、`scripts/test_chat_keyboard_and_send_contracts.py`、`docs/FIX_LOG.md`。
+- **本地验证（推送前）**：
+  - **通过**：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'` **307/307**、`node --test scripts/isolated/test-room-message-proof.mjs` **2/2**、`git diff --check` 0 问题。
+  - **失败**：无。
+  - **未运行/受阻**：本地无 Xcode/iOS 模拟器，全新整轮 34/34 CI、双机浅/深色私信+群聊发送滚底实屏截图复检与正式未签名 IPA 打包待推送后由 `four-tabs.yml` 验证。
+
 ## 2026-11-28 / C120 候选（根治键盘展开态点击发送键引发 `CursorTextEditor` 主线程重入死循环，并修正正常发送期间输入框不强行关软键盘、群聊新发消息 AX 断言及 `chat-align` 私信时间排序）
 
 - **问题、复现与实测证据**：
@@ -26,6 +44,10 @@
   - **通过**：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'` **307/307**、`node --test scripts/isolated/test-room-message-proof.mjs` **2/2**、`git diff --check` 0 问题。
   - **失败**：无。
   - **未运行/受阻**：本地无 Xcode/iOS 模拟器，全新整轮 34/34 CI、双机浅/深色发送成功实屏截图与正式未签名 IPA 打包待推送后由 `four-tabs.yml` 验证。
+- **C120 CI 实际结果（[提交 `2220f583`](https://github.com/qianshou330-cyber/pubo-ios/commit/2220f583ed2c58bd28efa49b17e81ba3429252e8) / [CI 46188406629](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46188406629)）**：
+  - **通过（32 项）**：`checks`（Swift 233/233、Python 307/307、Node 2/2）、`diagnostic-timeline-capture-host`、`build-sim-tests`、`h5-chat-reference`、`ocr-validation`、`candidate-package`、`legacy-regression` 2/2、`messages-redesign` 2/2、`navigation` 4/4 + `navigation-evidence`（89/89）、`video-poster` 2/2、**`chat-presentation` 4/4（大小屏 `composer` 与 `states` 100% 通过且双机 0 运行时警告）**、`chat-alignment` 3/4（含 `large, layout` 5/5）、`diagnostic-private-back` 2/2、`diagnostic-room-back` 2/2、`diagnostic-world-scroll` 4/4。
+  - **失败（1 项）**：`chat-alignment (small, layout)` 在深色 `private0001` 首轮 AX 查询遇运行器单次 7.3s 卡顿触发 8s `XCTWaiter` 超时（几何断言本身全部通过）。
+  - **跳过（4 项）**：正式 `package` 及 3 项手动可选诊断。借上方 **C121** 同步修复目视发现的发消息滚底缺陷并跑满整轮 34/34 正式验收。
 
 ## 2026-11-28 / C119 候选（修正 UI 测试点击时间线空白坐标误落键盘区问题，并加固时间线点击收起键盘手势不依赖动态 GestureMask 切换）
 

@@ -61,6 +61,7 @@ struct ChatView: View {
     @State private var animatedIDs = Set<String>()
     @State private var visibleMessageID: String?
     @State private var scrollAnchor: UnitPoint = .bottom
+    @State private var bottomScrollToken = 0
     @State private var selecting = false
     @State private var selection = ChatSelectionState()
     @State private var selectionBanner: String?
@@ -93,7 +94,7 @@ struct ChatView: View {
                     .background(highlightedID == message.id ? PUBOTheme.accent.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
             }
             ForEach(pending) { item in pendingBubble(item) }
-            Color.clear.frame(height: 1).id("bottom").background(GeometryReader { geo in Color.clear.preference(key: ChatBottomPreference.self, value: geo.frame(in: .named("privateScroll")).maxY) })
+            Color.clear.frame(height: 1).id("bottom-\(bottomScrollToken)").background(GeometryReader { geo in Color.clear.preference(key: ChatBottomPreference.self, value: geo.frame(in: .named("privateScroll")).maxY) })
         }.scrollTargetLayout().padding(.vertical, 16)
     }
     private var messageScroll: some View {
@@ -116,7 +117,16 @@ struct ChatView: View {
         // One binding owns programmatic and user scrolling, including estimated lazy rows.
         // Mixing ScrollViewReader with a top-anchored binding can stop before the last row.
         var transaction = Transaction(); transaction.disablesAnimations = true
-        withTransaction(transaction) { scrollAnchor = id == "bottom" ? .bottom : .top; visibleMessageID = id }
+        withTransaction(transaction) {
+            if id == "bottom" {
+                bottomScrollToken += 1
+                scrollAnchor = .bottom
+                visibleMessageID = "bottom-\(bottomScrollToken)"
+            } else {
+                scrollAnchor = .top
+                visibleMessageID = id
+            }
+        }
     }
     private var chatLayout: some View {
         VStack(spacing: 0) {
@@ -756,6 +766,11 @@ struct ChatView: View {
                 messages = Array(ChatRecords.merge(messages, [result]).suffix(2_000))
             }
             pending.removeAll { $0.id == original.id }; persist(); error = nil
+            if !contextMode {
+                unreadBelow = false
+                await Task.yield()
+                if active && !contextMode && !Task.isCancelled { positionTimeline("bottom") }
+            }
         } catch {
             if let index = pending.firstIndex(where: { $0.id == original.id }) { pending[index].state = (error as? APIError)?.code == "OUTCOME_UNKNOWN" ? .uncertain : .rejected; pending[index].errorCode = (error as? APIError)?.code ?? "NETWORK_ERROR"; persist() }
         }

@@ -47,6 +47,8 @@ class ChatKeyboardAndSendContracts(unittest.TestCase):
             'recorder.onAutoFinish =',
             'NSUserCancelledError',
             'if contextMode {\n                await returnToLatest()',
+            'bottomScrollToken += 1',
+            'visibleMessageID = "bottom-\\(bottomScrollToken)"',
         ]:
             self.assertIn(required, chat)
         self.assertNotIn('.buttonStyle(.borderless)', chat)
@@ -70,6 +72,8 @@ class ChatKeyboardAndSendContracts(unittest.TestCase):
             'if ownerID == nil { ownerID = account }',
             'Task { await session.ensureEmojisLoaded() }',
             'if contextMode {\n                await returnToLatest()',
+            'bottomScrollToken += 1',
+            'visibleMessageID = "bottom-\\(bottomScrollToken)"',
             '.puboList().scrollDismissesKeyboard(.interactively)',
         ]:
             self.assertIn(required, room)

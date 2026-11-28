@@ -219,6 +219,10 @@ final class ChatComposerParityUITests: XCTestCase {
                 NSPredicate(format: "(identifier BEGINSWITH %@) AND (value CONTAINS %@ OR label CONTAINS %@)", room ? "room.bubble." : "chat.text.", draft, draft)
             ).firstMatch
             XCTAssertTrue(delivered.waitForExistence(timeout: 8), "Message must send and appear while keyboard is open")
+            let visibleSent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                delivered.exists && delivered.frame.height > 0 && delivered.frame.maxY <= min(viewport.frame.maxY, composer.frame.minY) + 2
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visibleSent], timeout: 5), .completed, "Newly sent message must scroll into view above the composer")
             let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 ((restoredInput.value as? String) ?? "").isEmpty && !sendButton.isEnabled
             }, object: nil)
