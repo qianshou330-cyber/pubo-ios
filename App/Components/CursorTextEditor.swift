@@ -66,31 +66,41 @@ struct CursorTextEditor: UIViewRepresentable {
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        coordinator.updating = true
+        defer { coordinator.updating = false }
+
         if view.accessibilityIdentifier != identifier { view.accessibilityIdentifier = identifier }
         if view.accessibilityLabel != placeholder { view.accessibilityLabel = placeholder }
         if view.isEditable != enabled { view.isEditable = enabled }
         if view.markedTextRange == nil {
             view.textColor = UIColor(PUBOTheme.text); view.tintColor = UIColor(PUBOTheme.accent)
             if view.text != text {
-                context.coordinator.updating = true
                 view.text = text
-                context.coordinator.updating = false
-                view.invalidateIntrinsicContentSize()
             }
             let range = TextInsertion.clamped(selection, in: view.text ?? "")
             if view.selectedRange != range {
-                context.coordinator.updating = true
                 view.selectedRange = range
-                context.coordinator.updating = false
             }
         }
         if let focused {
             let target = focused.wrappedValue
-            if target != context.coordinator.lastAppliedFocused {
-                context.coordinator.lastAppliedFocused = target
-                if target && !view.isFirstResponder && view.window != nil { view.becomeFirstResponder() }
-                else if !target && view.isFirstResponder { view.resignFirstResponder() }
+            if target != coordinator.lastAppliedFocused {
+                coordinator.lastAppliedFocused = target
+                if target {
+                    if enabled && !view.isFirstResponder && view.window != nil {
+                        DispatchQueue.main.async { [weak view] in
+                            guard let view, view.isEditable, !view.isFirstResponder, view.window != nil else { return }
+                            view.becomeFirstResponder()
+                        }
+                    }
+                } else if view.isFirstResponder {
+                    DispatchQueue.main.async { [weak view] in
+                        guard let view, view.isFirstResponder else { return }
+                        view.resignFirstResponder()
+                    }
+                }
             }
         }
     }
@@ -128,25 +138,51 @@ struct CursorTextEditor: UIViewRepresentable {
         private func syncFromView(_ view: UITextView) {
             guard !updating else { return }
             let current = view.text ?? ""
-            if parent.text != current { parent.text = current }
-            if parent.selection != view.selectedRange { parent.selection = view.selectedRange }
-            view.invalidateIntrinsicContentSize()
+            var textChanged = false
+            if parent.text != current {
+                parent.text = current
+                textChanged = true
+            }
+            if parent.selection != view.selectedRange {
+                parent.selection = view.selectedRange
+            }
+            if textChanged {
+                view.invalidateIntrinsicContentSize()
+            }
         }
         func textViewDidChange(_ view: UITextView) {
             syncFromView(view)
         }
         func textViewDidChangeSelection(_ view: UITextView) {
             // UIKit may notify selection before the text change. Do not redraw with the old binding.
-            if !updating && view.text == parent.text { parent.selection = view.selectedRange }
+            if !updating && view.text == parent.text && parent.selection != view.selectedRange {
+                parent.selection = view.selectedRange
+            }
         }
         func textViewDidBeginEditing(_ view: UITextView) {
             lastAppliedFocused = true
-            parent.focused?.wrappedValue = true
+            guard let focused = parent.focused, !focused.wrappedValue else { return }
+            if updating {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.lastAppliedFocused == true else { return }
+                    self.parent.focused?.wrappedValue = true
+                }
+            } else {
+                focused.wrappedValue = true
+            }
         }
         func textViewDidEndEditing(_ view: UITextView) {
             lastAppliedFocused = false
             syncFromView(view)
-            parent.focused?.wrappedValue = false
+            guard let focused = parent.focused, focused.wrappedValue else { return }
+            if updating {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.lastAppliedFocused == false else { return }
+                    self.parent.focused?.wrappedValue = false
+                }
+            } else {
+                focused.wrappedValue = false
+            }
         }
     }
 }

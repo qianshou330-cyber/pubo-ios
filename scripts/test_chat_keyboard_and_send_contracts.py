@@ -17,7 +17,12 @@ class ChatKeyboardAndSendContracts(unittest.TestCase):
             'UITextView.textDidChangeNotification',
             'var lastAppliedFocused: Bool?',
             'static func dismantleUIView(',
+            'coordinator.updating = true',
+            'defer { coordinator.updating = false }',
             'if view.isEditable != enabled { view.isEditable = enabled }',
+            'if enabled && !view.isFirstResponder && view.window != nil',
+            'DispatchQueue.main.async { [weak view] in',
+            'if updating {\n                DispatchQueue.main.async { [weak self] in',
         ]:
             self.assertIn(required, source)
 
@@ -30,6 +35,7 @@ class ChatKeyboardAndSendContracts(unittest.TestCase):
             'UIResponder.keyboardWillShowNotification',
             'UIResponder.keyboardWillHideNotification',
             'focused: $editingText',
+            'enabled: chatProblem == nil',
             '.accessibilityIdentifier("chat.keyboard.dismiss")',
             'Image(systemName: "paperplane.fill")',
             'PUBOTheme.adaptive(0xffffff, 0x0c1210)',
@@ -54,6 +60,7 @@ class ChatKeyboardAndSendContracts(unittest.TestCase):
             'UIResponder.keyboardWillShowNotification',
             'UIResponder.keyboardWillHideNotification',
             'focused: $editingText',
+            'enabled: (!draft.pending || busy) && chatProblem == nil',
             '.accessibilityIdentifier("room.keyboard.dismiss")',
             'Image(systemName: "paperplane.fill")',
             'PUBOTheme.adaptive(0xffffff, 0x0c1210)',

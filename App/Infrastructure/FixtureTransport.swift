@@ -720,7 +720,7 @@ actor FixtureTransport: HTTPTransport {
             else {
                 counter += 1
                 response = .object([
-                    "id": .string("chat\(counter)"),
+                    "id": .string(args.contains("--chat-align") ? "zzchat\(counter)" : "chat\(counter)"),
                     "fromUserId": .string("syntheticself"),
                     "toUserId": .string(targetUserID),
                     "text": body["text"],

@@ -269,7 +269,7 @@ struct ChatView: View {
                     HStack { Text(file["name"].string ?? "附件").lineLimit(1); Button { attachments.removeAll { $0.id == file.id }; stickerNotice = nil; saveDraft() } label: { Image(systemName: "xmark.circle") }.accessibilityLabel("移除附件") }.font(.caption).padding(8).background(PUBOTheme.button, in: Capsule())
                 } } }
             }
-            CursorTextEditor(text: $text, selection: $textSelection, focused: $editingText, enabled: !busy && chatProblem == nil, identifier: "chat.input", placeholder: "在此输入信息")
+            CursorTextEditor(text: $text, selection: $textSelection, focused: $editingText, enabled: chatProblem == nil, identifier: "chat.input", placeholder: "在此输入信息")
                 .overlay(alignment: .topLeading) { if text.isEmpty { Text("在此输入信息").font(.subheadline).foregroundStyle(PUBOTheme.secondary.opacity(0.65)).padding(.top, 8).allowsHitTesting(false) } }
             if let sendProblem { Text(sendProblem).font(.caption).foregroundStyle(.red).accessibilityIdentifier("chat.limit") }
             HStack(spacing: 6) {

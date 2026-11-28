@@ -1,5 +1,32 @@
 # 修复日志
 
+## 2026-11-28 / C120 候选（根治键盘展开态点击发送键引发 `CursorTextEditor` 主线程重入死循环，并修正正常发送期间输入框不强行关软键盘、群聊新发消息 AX 断言及 `chat-align` 私信时间排序）
+
+- **问题、复现与实测证据**：
+  - C119（`21e068db`，[CI 46183402231](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46183402231)）中新增的键盘收起全链路实测（显式「收起键盘」按钮、点击时间线真实空白区收起键盘、退出返回重进草稿保留）在大小屏双机私信与群聊上均 **100% 通过**，但紧随其后的 Step 4（**键盘展开态下直接点击 `chat.send` / `room.send`**）在大小屏私信与群聊 **4/4 必现主线程卡死**：
+    - 下载大屏产物 `four-tabs-chat-presentation-large-composer-21e068db...` 的原始日志 `chat-presentation-tests.log` 与原始录屏 `CDFD1B18-...mp4`（私信）/ `0FC327D2-...mp4`（群聊）实证：
+    - 点击 `chat.send`（`t=106.02s`）/ `room.send`（`t=96.39s`）触发 `Synthesize event` 后，绿色圆形发送键定格在按下变暗态且输入框正文不清空，主线程 `Wait for com.bolubo.native to idle` 挂起满 60 秒后报 `App event loop idle notification not received`，随后 3 次 AX 快照均 30 秒超时失败（`Failed to get matching snapshots: Timed out while evaluating UI query`），而顶部状态栏时钟继续走动，证实 App 主线程进入无限更新/布局死循环。
+  - **确认根因（两重叠加）**：
+    1. **`CursorTextEditor.updateUIView` 同步重入修改 SwiftUI 状态与非法焦点乒乓**（`App/Components/CursorTextEditor.swift`）：点击发送后 `sendNew()` / `send()` 立即置 `busy = true`（群聊同时置 `draft.pending = true`），使 `CursorTextEditor` 的 `enabled` 由 `true` 变为 `false`（此时 `view.isFirstResponder == true` 且 `focused` 绑定 `$editingText == true`）。C118 收窄 `updating` 标志时未覆盖 `view.isEditable = enabled`，导致 `view.isEditable = false` 同步触发 UIKit `resignFirstResponder()` → `textViewDidEndEditing` → 同步调用 `syncFromView`（在 `updateUIView` 中回写 `parent.text` 并调用 `invalidateIntrinsicContentSize()`）+ 同步将 `lastAppliedFocused = false` 并修改 `parent.focused?.wrappedValue = false`；紧接着同一次 `updateUIView` 末尾读取当前事务的 `focused.wrappedValue`（仍为 `true`）且 `!= lastAppliedFocused`，对刚设 `isEditable = false` 的 `UITextView` 同步调用 `view.becomeFirstResponder()`，并在 `updateUIView` 中直接调用 `view.invalidateIntrinsicContentSize()`，诱发 iOS 26 SwiftUI AttributeGraph / UIKit 主线程死循环。
+    2. **正常发送过程中不应禁用 `UITextView.isEditable`**：`ChatView` 原传 `enabled: !busy && chatProblem == nil`、`RoomChatView` 原传 `enabled: !busy && !draft.pending && chatProblem == nil`，正常发送瞬间翻转 `isEditable` 本身就会强行踢下软键盘，打断连续聊天体验。
+    3. **同期提前发现两处测试/夹具细节**：(a) `RoomChatView` 气泡外层 `.accessibilityIdentifier("room.bubble." + message.id)` 覆盖了内层 `room.text.*`，故 `ChatComposerParityUITests` Step 4 需按既有 C17 约定（第 266 行）对群聊查 `room.bubble.`、对私信查 `chat.text.`；(b) `FixtureTransport` 的 `create-to-user` 原返回 `id = "chat1"`，按字典序排在 `ChatParity.json` 的 `"private0001"` 之前（列表顶部），在 `--chat-align` 下应生成 `"zzchat\(counter)"` 匹配真实 Misskey AID 递增排序使新消息出现在底部可见区。
+- **修改内容（零降门禁）**：
+  1. `App/Components/CursorTextEditor.swift`：
+     - `updateUIView` 全程持有 `coordinator.updating = true; defer { coordinator.updating = false }`，阻断 `view.isEditable` / `view.text` / `view.selectedRange` 变更引发的同步委托重入；
+     - 移除 `updateUIView` 内的同步 `view.invalidateIntrinsicContentSize()`（SwiftUI 本身在更新周期调用 `sizeThatFits`）；`syncFromView` 仅在文本确实变化时调用 `invalidateIntrinsicContentSize()`；
+     - `focused` 同步块严格要求 `enabled` 为真才触发 `becomeFirstResponder()`，并将 `becomeFirstResponder()` / `resignFirstResponder()` 统一通过 `DispatchQueue.main.async` 移出 `updateUIView` 事务；
+     - `textViewDidBeginEditing` / `textViewDidEndEditing` 增加去重守卫，若在 `updating == true` 期间回调则异步写回 `parent.focused`，杜绝视图更新期同步修改 `@State`。
+  2. `App/Features/ChatView.swift`：`CursorTextEditor` 改为 `enabled: chatProblem == nil`（发送键仍由 `canSend` 的 `!busy` 防重发，发送期间保持键盘流畅不断开）。
+  3. `App/Features/RoomChatView.swift`：`CursorTextEditor` 改为 `enabled: (!draft.pending || busy) && chatProblem == nil`（正常在途发送保持可编辑不抖动键盘；仅当出现 `OUTCOME_UNKNOWN` 待人工核对或禁止聊天时锁定编辑，完整保留 `testUncertainRoomSendKeepsDraftAndPreventsDuplicate` 行为）。
+  4. `App/Infrastructure/FixtureTransport.swift`：`create-to-user` 在 `--chat-align` 夹具下生成 `"zzchat\(counter)"` 递增 ID，确保新发私信按时间顺序排在历史消息底部。
+  5. `UITests/ChatComposerParityUITests.swift`：Step 4 新发消息查询按既有约定区分 `room ? "room.bubble." : "chat.text."`（严格保持 8 个测试方法）。
+  6. `scripts/test_chat_keyboard_and_send_contracts.py`：补充校验 `CursorTextEditor` 全程 `updating` 保护、异步响应者切换与 `updating` 期异步写回，以及私信/群聊发送期不强行禁用输入框的静态合约。
+- **涉及文件**：`App/Components/CursorTextEditor.swift`、`App/Features/ChatView.swift`、`App/Features/RoomChatView.swift`、`App/Infrastructure/FixtureTransport.swift`、`UITests/ChatComposerParityUITests.swift`、`scripts/test_chat_keyboard_and_send_contracts.py`、`docs/FIX_LOG.md`。
+- **本地验证（推送前）**：
+  - **通过**：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'` **307/307**、`node --test scripts/isolated/test-room-message-proof.mjs` **2/2**、`git diff --check` 0 问题。
+  - **失败**：无。
+  - **未运行/受阻**：本地无 Xcode/iOS 模拟器，全新整轮 34/34 CI、双机浅/深色发送成功实屏截图与正式未签名 IPA 打包待推送后由 `four-tabs.yml` 验证。
+
 ## 2026-11-28 / C119 候选（修正 UI 测试点击时间线空白坐标误落键盘区问题，并加固时间线点击收起键盘手势不依赖动态 GestureMask 切换）
 
 - **问题、复现与实测证据**：
@@ -16,6 +43,12 @@
   - **通过**：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'` **307/307**、`node --test scripts/isolated/test-room-message-proof.mjs` **2/2**、`git diff --check` 0 问题。
   - **失败**：无。
   - **未运行/受阻**：本地无 Xcode/iOS 模拟器，全新整轮 34/34 CI、双机实屏截图复检与正式未签名 IPA 打包待推送后由 `four-tabs.yml` 验证。
+- **C119 CI 实际结果（[提交 `21e068db`](https://github.com/qianshou330-cyber/pubo-ios/commit/21e068db9ede2a287b1f22170541442f19b548e8) / [CI 46183402231](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46183402231)）**：
+  - **通过（23 项）**：`checks`（Swift 233/233、Python 307/307、Node 2/2）、`diagnostic-timeline-capture-host`、`build-sim-tests`、`h5-chat-reference`、`ocr-validation`、`candidate-package`、`legacy-regression` 2/2、`messages-redesign` 2/2、`navigation` 4/4 + `navigation-evidence`（89/89）、`video-poster (small)`、`chat-presentation (small, states)`、`diagnostic-private-back` 2/2、`diagnostic-room-back (without-picker)`、`diagnostic-world-scroll` 3/4。
+  - **失败（3 项）**：
+    - `chat-presentation (small, composer)`（`141099091654`）与 `chat-presentation (large, composer)`（`141099091706`）：显式收起键盘、点击时间线空白区收起键盘与返回重进草稿保留均已全部通过；Step 4 键盘展开态点击 `chat.send` / `room.send` 4/4 必现主线程卡死（见上方 **C120** 根因与修复）。
+    - `chat-alignment (small, layout)`（`141099091795`，产物 `15280486153`）：前两条在 `Launch com.bolubo.native` 启动阶段遇运行器偶发 `Timed out while acquiring background assertion`，后三条（含大字号群聊键盘与混合会话、多选转发）均通过。
+  - **取消/未运行**：确认主线程死循环根因后主动取消剩余队列作业，转由 C120 修复后重跑整轮 34/34。
 
 ## 2026-11-28 / C118 候选（基于真机反馈全面自查并修复聊天功能 12 项缺陷：三重键盘收起、发送键可靠性与高对比、中文/第三方输入法同步、登录后自定义表情不渲染、本地设置存储键非法、历史模式发送、录音 60 秒自动收尾与辅助页键盘收起）
 

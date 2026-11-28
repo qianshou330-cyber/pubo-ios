@@ -124,7 +124,7 @@ struct RoomChatView: View {
                 }
             }
             if let file = draft.file { HStack { Text(file["name"].string ?? "附件").lineLimit(1); Button("移除附件") { draft.file = nil; persist() }.disabled(busy || draft.pending) } }
-            CursorTextEditor(text: $draft.text, selection: $textSelection, focused: $editingText, enabled: !busy && !draft.pending && chatProblem == nil, identifier: "room.input", placeholder: "在此输入信息")
+            CursorTextEditor(text: $draft.text, selection: $textSelection, focused: $editingText, enabled: (!draft.pending || busy) && chatProblem == nil, identifier: "room.input", placeholder: "在此输入信息")
                 .overlay(alignment: .topLeading) { if draft.text.isEmpty { Text("在此输入信息").font(.subheadline).foregroundStyle(PUBOTheme.secondary.opacity(0.65)).padding(.top, 8).allowsHitTesting(false) } }
             HStack(spacing: 4) {
                 Menu {

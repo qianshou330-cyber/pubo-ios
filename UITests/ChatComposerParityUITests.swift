@@ -216,7 +216,7 @@ final class ChatComposerParityUITests: XCTestCase {
             XCTAssertTrue(sendButton.isEnabled && sendButton.isHittable)
             sendButton.tap()
             let delivered = app.descendants(matching: .any).matching(
-                NSPredicate(format: "(identifier BEGINSWITH %@) AND (value CONTAINS %@ OR label CONTAINS %@)", prefix + ".text.", draft, draft)
+                NSPredicate(format: "(identifier BEGINSWITH %@) AND (value CONTAINS %@ OR label CONTAINS %@)", room ? "room.bubble." : "chat.text.", draft, draft)
             ).firstMatch
             XCTAssertTrue(delivered.waitForExistence(timeout: 8), "Message must send and appear while keyboard is open")
             let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
