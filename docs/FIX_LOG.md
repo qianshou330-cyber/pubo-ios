@@ -18,6 +18,28 @@
   - **失败**：无。
   - **未运行/受阻**：本地无 Xcode/iOS 模拟器，全新整轮 34/34 CI、双机浅/深色私信+群聊发送滚底实屏截图复检与正式未签名 IPA 打包待推送后由 `four-tabs.yml` 验证。
 
+### C121 精确提交终态
+
+精确 [C121 `39268bb7`](https://github.com/qianshou330-cyber/pubo-ios/commit/39268bb7c79828b1ee59e7a86d599cb0a3a39cb1) 的 [CI 46195180894 第 1 次](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46195180894/attempts/1) 于 `2026-11-28 22:09:05Z` 启动、`23:29:08Z` 结束（总墙钟 **80 分 03 秒**，含正式 `package`），整轮结论 **`success`（34 通过、0 失败、0 取消、3 跳过**——全套 9/9 必选门禁、26/26 Apple Silicon 模拟器分片、双机浅/深色三重收起键盘 + 键盘展开态直接发送并自动滚底可见实测 + 严格 OCR 189 语料 + 四栏导航 89/89 实屏证据与正式 `package` 100% 一次全绿通过）。
+
+- **全量日志扫描（34/34 已执行作业）**：**0 份 `Complete Issue Description.txt`**、**0 处 `_UIReparentingView` 运行时警告**、**0 次 `Modifying state during view update`**、**0 次 `[PRETEST-RECOVERY]` / `Code=18` 握手死亡**、**0 次 `simctl list` 超时**。
+- **通过项（34/34）**：
+  - `checks`（`141134653412`）：Swift **233/233**（含 `ChatContentPolicyTests` 新增连续自定义表情短码测试）、Python **307/307**（含 `test_chat_keyboard_and_send_contracts.py` 7/7）、Node **2/2**；
+  - `build-sim-tests`（`141135060540`）、`ocr-validation`（`141135060438`）、`h5-chat-reference`（`141135060466`）、`diagnostic-timeline-capture-host`（`141134653679`）、`candidate-package`（`141135060398`）；
+  - **`chat-presentation` 4/4**：双机 `composer`（大屏 `141135960565` 产物 `15284637940`、小屏 `141135960520` 产物 `15284212119`）与 `states` 2/2 全部一次通过，实证浅/深双主题空输入禁发、展开键盘高对比品牌绿圆底发送键与「收起键盘」按钮、点击显式按钮收起键盘、点击时间线空白区收起键盘、返回重进草稿保留、以及键盘展开态下直接发送成功送达并自动滚入输入框上方可见区、输入清空且键盘流畅保持；
+  - **`chat-alignment` 4/4**：双机 `layout`（大屏 `15283339213`、小屏 `15284223231`）与 `actions` 2/2 全部通过（含 10 条上限多选转发与私信/群聊全部几何门禁）；
+  - **`navigation` 4/4 + `navigation-evidence`**（`141153755552`，双机各 **89 张 PNG `PASS`**）；
+  - `legacy-regression` 2/2、`video-poster` 2/2、`messages-redesign` 2/2、`diagnostic-private-back` 2/2、`diagnostic-room-back` 2/2、`diagnostic-world-scroll` 4/4 与正式 **`package`**（[141153797512](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46195180894/job/141153797512)）。
+- **失败项**：**无（0 项）**。
+- **跳过项（3/37）**：仅 3 项手动 `workflow_dispatch` 可选诊断。
+- **双机实屏视觉复检**：已提取并目视核验大屏 `15284637940` 与小屏 `15284212119` 浅/深色实屏原图与四联展示图：私信与群聊在深浅主题下均清晰呈现高亮品牌绿圆底 `paperplane.fill` 发送键（深色 `#0C1210` / 浅色 `#FFFFFF`）与独立「收起键盘」按钮；点击发送后「草稿保留 private」（含「刚刚 已发送」）与「草稿保留 room」（含「刚刚」）均准确自动滚至输入框正上方可见区，输入框清空复位、光标保持流畅、无任何遮挡或截断。
+- **C121 正式未签名 IPA 独立拆包核验**：
+  - 产物：[four-tabs-iphone-unsigned-39268bb7c79828b1ee59e7a86d599cb0a3a39cb1（ID `15285787745`）](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46195180894/artifacts/15285787745)，到期 `2026-12-12T23:29:04Z`；
+  - 文件：`PUBO-0.10.0-148-iphoneos-arm64-unsigned.ipa`，大小 **`5,869,869` B**，SHA-256 **`6160c42a1cff106b88f87a885f61447e94b56dd46b6c0866be29427f1070fc7e`**；
+  - `source-sha.txt == 39268bb7c79828b1ee59e7a86d599cb0a3a39cb1`，`device-package.json` 为 `status: PASS`、`codesign: UNSIGNED`、`exportComplianceExempt: true`、`releaseHygiene: PASS`、`loginBackground: STATIC_NO_VIDEO_OR_POSTER`；
+  - 独立拆包核实 `Payload/PUBO.app/` 仅含 13 项纯生产文件（0 测试素材、0 `_CodeSignature`），`Info.plist` 确认 `ITSAppUsesNonExemptEncryption = False`、`PUBOAPNSEnvironment = production`、`MinimumOSVersion = 17.0`，Release Mach-O（`25,708,272` B）中 `FixtureTransport` / `--ui-testing` / `systemUptime` / `misskey-hub.net` 均 **0 处**，且包含 `KeyboardControl`（3 处）、`emojiURLString`（1 处）、`chat-show-sender-name`（1 处）、`chat.keyboard.dismiss`（1 处）、`room.keyboard.dismiss`（1 处）、`bottomScrollToken`（2 处）、`onAutoFinish`（10 处）、`ChatForwardSheet`（262 处）与 `MyQRCodeView`（100 处）。
+- **未验证项**：物理 iPhone 实机装机后结合第三方中文输入法（搜狗/百度/系统拼音）在真实 `bolubo.com` 账号下实测三重收起键盘、中英文未上屏直发、登录后自定义表情实时渲染、60 秒语音自动结束、多选转发附件重传及外包重签 TestFlight 验收（见 `docs/RELEASE_PREFLIGHT.md`）。
+
 ## 2026-11-28 / C120 候选（根治键盘展开态点击发送键引发 `CursorTextEditor` 主线程重入死循环，并修正正常发送期间输入框不强行关软键盘、群聊新发消息 AX 断言及 `chat-align` 私信时间排序）
 
 - **问题、复现与实测证据**：
