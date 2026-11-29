@@ -9,8 +9,9 @@ import PUBOCore
     private var owner: String?
     private var touched = Date.distantPast
     private var epoch = UUID()
+    private(set) var notice: String?
     var unlocked: Bool { credential != nil && Date().timeIntervalSince(touched) < 900 }
-    func clear() { epoch = UUID(); credential = nil; owner = nil; touched = .distantPast }
+    func clear(notice: String? = nil) { epoch = UUID(); credential = nil; owner = nil; touched = .distantPast; self.notice = notice }
     func expireIfIdle() { if credential != nil && !unlocked { clear() } }
     func authorize(session: AppSession, password: String, otp: String) async throws -> Bool {
         let requestEpoch = epoch; let accountEpoch = session.generation
@@ -24,7 +25,7 @@ import PUBOCore
         let confirmed = Record(try await session.api.call("i", token: token))
         guard requestEpoch == epoch, accountEpoch == session.generation else { throw CancellationError() }
         guard confirmed.id == user.id, !requiresManager || Self.canManage(confirmed) else { throw APIError(code: "PERMISSION_DENIED", message: "账号或管理权限已变化，请重新进入。") }
-        credential = token; owner = confirmed.id; touched = Date(); return true
+        credential = token; owner = confirmed.id; touched = Date(); notice = nil; return true
     }
     func call(session: AppSession, path: String, fields: [String: JSONValue] = [:], mutation: Bool = false) async throws -> JSONValue {
         guard unlocked, let credential, owner == session.user?.id else { clear(); throw APIError(code: "ADMIN_EXPIRED", message: "管理授权已过期，请重新验证。") }
@@ -60,6 +61,7 @@ struct AdminGate<Content: View>: View {
                 if authorization.unlocked { content() }
                 else {
                     Form {
+                        if let notice = authorization.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
                         Text("验证当前账号 @\(user["username"].string ?? "")")
                         Text("管理授权只在本次前台使用期间有效；闲置 15 分钟或进入后台后失效。").font(.footnote)
                         SecureField(management ? "管理员密码" : "账号密码", text: $password).textContentType(.password).accessibilityIdentifier("admin.password")
@@ -78,7 +80,7 @@ struct AdminGate<Content: View>: View {
                 authorization.expireIfIdle()
             }
         }.onDisappear { password = ""; otp = "" }
-            .onChange(of: scenePhase) { _, phase in if phase != .active { password = ""; otp = "" } }
+            .onChange(of: scenePhase) { _, phase in if phase == .background { password = ""; otp = "" } }
     }
     private func authorize() async {
         busy = true; defer { busy = false }

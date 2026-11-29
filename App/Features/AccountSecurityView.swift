@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PUBOCore
 
 struct AccountSecurityView: View {
@@ -12,11 +13,14 @@ struct AccountSecurityView: View {
     @State private var repeatPassword = ""
     @State private var setup: JSONValue = .null
     @State private var setupCode = ""
+    @State private var manualFinish = false
     @State private var backupCodes: [String] = []
+    @State private var copiedBackupCodes = false
     @State private var action: String?
     @State private var busy = false
     @State private var error: String?
     private var emailAvailable: Bool { AccountSettingsPolicy.emailAvailable(meta: session.meta) }
+    private var normalizedSetupCode: String { setupCode.filter(\.isNumber) }
     var body: some View {
         Form {
             Section("操作验证") {
@@ -40,15 +44,27 @@ struct AccountSecurityView: View {
                 Text(account["twoFactorEnabled"].bool ? "已开启" : "未开启")
                 if setup.isNull {
                     Button(account["twoFactorEnabled"].bool ? "重新设置验证器" : "设置验证器") { action = "register" }.disabled(password.isEmpty)
+                    DisclosureGroup("已在验证器保存密钥？输入 6 位验证码完成绑定", isExpanded: $manualFinish) {
+                        TextField("验证器生成的 6 位验证码", text: $setupCode).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                        Button("完成绑定") { action = "done" }.disabled(normalizedSetupCode.count != 6)
+                    }
                 } else {
-                    Text("在验证器中添加下列密钥，输入生成的 6 位验证码完成绑定。密钥离页即清除。").font(.footnote)
+                    Text("在验证器中添加下列密钥，输入生成的 6 位验证码完成绑定。若需切去其他 App 查看验证码，返回重新验证后可在下方直接输入 6 位验证码完成绑定。").font(.footnote)
                     Text(setup["secret"].string ?? "").font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     Text("账号：\(setup["label"].string ?? "") · 发行者：\(setup["issuer"].string ?? "")").font(.caption)
                     TextField("验证器生成的验证码", text: $setupCode).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                    Button("完成绑定") { action = "done" }.disabled(setupCode.count != 6)
+                    Button("完成绑定") { action = "done" }.disabled(normalizedSetupCode.count != 6)
                 }
                 if account["twoFactorEnabled"].bool { Button("关闭动态验证码", role: .destructive) { action = "unregister" }.disabled(password.isEmpty || otp.isEmpty) }
-                if !backupCodes.isEmpty { Text("请立即将恢复码保存到安全位置。每个恢复码只能使用一次，本页关闭后不再保留。").font(.footnote); ForEach(backupCodes, id: \.self) { Text($0).font(.system(.body, design: .monospaced)).textSelection(.enabled) }; Button("我已保存恢复码") { backupCodes = [] } }
+                if !backupCodes.isEmpty {
+                    Text("请立即将恢复码保存到安全位置。每个恢复码只能使用一次，本页关闭后不再保留。").font(.footnote)
+                    Button(copiedBackupCodes ? "已复制全部恢复码" : "复制全部恢复码") {
+                        UIPasteboard.general.string = backupCodes.joined(separator: "\n")
+                        copiedBackupCodes = true
+                    }
+                    ForEach(backupCodes, id: \.self) { Text($0).font(.system(.body, design: .monospaced)).textSelection(.enabled) }
+                    Button("我已保存恢复码") { backupCodes = []; copiedBackupCodes = false }
+                }
                 Link("通行密钥与网页安全验证 · 网页版", destination: Endpoint.origin.appendingPathComponent("settings/security"))
             }
             Section("登录会话") {
@@ -58,10 +74,10 @@ struct AccountSecurityView: View {
             if let error { ErrorBanner(message: error) }
         }.disabled(busy).puboForm().navigationTitle("邮箱与账号安全").privacySensitive().task { await load() }
             .alert(confirmText, isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }), presenting: action) { selected in Button("确认操作", role: selected == "unregister" || selected == "regenerate" ? .destructive : nil) { Task { await perform(selected) } }; Button("取消", role: .cancel) { action = nil } }
-            .onDisappear { clear() }.onChange(of: scenePhase) { _, phase in if phase != .active { clear() } }
+            .onDisappear { clear() }.onChange(of: scenePhase) { _, phase in if phase == .background { clear() } }
     }
     private var confirmText: String { switch action { case "email": return "保存邮箱并向新邮箱发送验证邮件？"; case "password": return "修改此账号的登录密码？"; case "unregister": return "关闭动态验证码会降低账号安全性。"; case "regenerate": return "使旧主令牌会话失效？本机可能需要重新授权。"; default: return "确认更新动态验证码设置？" } }
-    private func clear() { password = ""; otp = ""; email = ""; newPassword = ""; repeatPassword = ""; setup = .null; setupCode = ""; backupCodes = []; account = .null }
+    private func clear() { password = ""; otp = ""; email = ""; newPassword = ""; repeatPassword = ""; setup = .null; setupCode = ""; manualFinish = false; backupCodes = []; copiedBackupCodes = false; account = .null }
     private func load() async { do { account = try await session.security.call(session: session, path: "i"); email = account["email"].string ?? "" } catch { self.error = error.localizedDescription } }
     private func perform(_ selected: String) async {
         guard !busy else { return }
@@ -70,19 +86,19 @@ struct AccountSecurityView: View {
         guard selected != "email" || emailAvailable else { action = nil; error = "本站尚未启用邮件服务。"; return }
         busy = true; defer { busy = false; password = ""; otp = ""; newPassword = ""; repeatPassword = ""; action = nil }
         do {
-            var fields: [String: JSONValue] = ["password": .string(password)]; if !otp.isEmpty { fields["token"] = .string(otp) }
+            var fields: [String: JSONValue] = ["password": .string(password)]; let trimmedOTP = otp.trimmingCharacters(in: .whitespacesAndNewlines); if !trimmedOTP.isEmpty { fields["token"] = .string(trimmedOTP) }
             let endpoint: String
             switch selected {
             case "email": endpoint = "i/update-email"; fields["email"] = email.isEmpty ? .null : .string(email)
             case "password": endpoint = "i/change-password"; fields["currentPassword"] = fields.removeValue(forKey: "password"); fields["newPassword"] = .string(newPassword)
-            case "done": endpoint = "i/2fa/done"; fields = ["token": .string(setupCode)]
+            case "done": endpoint = "i/2fa/done"; fields = ["token": .string(normalizedSetupCode)]
             case "regenerate": endpoint = "i/regenerate-token"
             default: endpoint = "i/2fa/" + selected
             }
             let result = try await session.security.call(session: session, path: endpoint, fields: fields, mutation: true)
             if selected == "register" { guard result["secret"].string != nil else { throw APIError.uncertain }; setup = result }
-            else if selected == "done" { guard !result["backupCodes"].array.isEmpty else { throw APIError.uncertain }; backupCodes = result["backupCodes"].array.compactMap(\.string); setup = .null; setupCode = "" }
-            if selected == "regenerate" { session.authorizationRequired = true; session.admin.clear(); session.security.clear(); error = "旧会话已失效，请重新授权；本机草稿保留。"; return }
+            else if selected == "done" { guard !result["backupCodes"].array.isEmpty else { throw APIError.uncertain }; backupCodes = result["backupCodes"].array.compactMap(\.string); copiedBackupCodes = false; setup = .null; setupCode = ""; manualFinish = false }
+            if selected == "regenerate" { session.authorizationRequired = true; session.admin.clear(); session.security.clear(notice: "旧会话已失效，请重新授权；本机草稿保留。"); return }
             await load(); error = selected == "email" ? "已保存邮箱，请查收验证邮件。" : "操作已完成"
         } catch { self.error = error.localizedDescription; if (error as? APIError)?.code == "OUTCOME_UNKNOWN" { self.error = "结果尚未确认，请刷新状态或重新验证密码后核对，不要直接重复操作。"; await load() } }
     }

@@ -42,6 +42,7 @@ struct RoomChatView: View {
     @State private var bottomScrollToken = 0
     @State private var highlightedID: String?
     @State private var contextMode = false
+    @State private var pendingContextJump = false
     @State private var scrollTarget: String?
     @State private var animatedIDs = Set<String>()
     @State private var loadEpoch = UUID()
@@ -123,7 +124,7 @@ struct RoomChatView: View {
             if let error { Text(error).font(.caption).foregroundStyle(.red).accessibilityIdentifier("room.error") }
             if let chatProblem { Text(chatProblem).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("room.availability") }
             if let sendProblem { Text(sendProblem).font(.caption).foregroundStyle(.red).accessibilityIdentifier("room.limit") }
-            if draft.pending {
+            if draft.pending && !busy {
                 Text("发送结果待核对。请检查本群最新消息；不会自动重发。").font(.caption)
                 HStack {
                     Button("核对最新消息") { Task { await load() } }.disabled(loading)
@@ -134,7 +135,7 @@ struct RoomChatView: View {
                 }
             }
             if let file = draft.file { HStack { Text(file["name"].string ?? "附件").lineLimit(1); Button("移除附件") { draft.file = nil; persist() }.disabled(busy || draft.pending) } }
-            CursorTextEditor(text: $draft.text, selection: $textSelection, focused: $editingText, enabled: (!draft.pending || busy) && chatProblem == nil, identifier: "room.input", placeholder: "在此输入信息")
+            CursorTextEditor(text: $draft.text, selection: $textSelection, focused: $editingText, enabled: (!draft.pending || busy) && chatProblem == nil, rejectsInput: busy, identifier: "room.input", placeholder: "在此输入信息")
                 .overlay(alignment: .topLeading) { if draft.text.isEmpty { Text("在此输入信息").font(.subheadline).foregroundStyle(PUBOTheme.secondary.opacity(0.65)).padding(.top, 8).allowsHitTesting(false) } }
             HStack(spacing: 4) {
                 Menu {
@@ -200,7 +201,7 @@ struct RoomChatView: View {
                         }.clipped()
                     }
                     else if section == "members" { RoomMembersView(roomID: roomID, canInvite: own, embedded: true, owner: room.map { Record($0["owner"]) }) }
-                    else if section == "search" { List { ChatSearchView(roomID: roomID, embedded: true, selectMessage: { message in section = "messages"; Task { await openContext(message) } }) }.puboList().scrollDismissesKeyboard(.interactively) }
+                    else if section == "search" { List { ChatSearchView(roomID: roomID, embedded: true, selectMessage: { message in pendingContextJump = true; section = "messages"; Task { await openContext(message) } }) }.puboList().scrollDismissesKeyboard(.interactively) }
                     else { List {
                         Section("名称") { Text(room?["name"].string ?? "群聊") }
                         Section("描述") { Text(room?["description"].string ?? "暂无群聊简介") }
@@ -245,7 +246,9 @@ struct RoomChatView: View {
                 Task { await session.ensureEmojisLoaded() }
                 if !restored { restored = true; ownerID = session.user?.id; if let ownerID { draft = ((try? session.store?.read(RoomDraft.self, account: ownerID, key: key)) ?? nil) ?? RoomDraft() } }
                 else if ownerID == nil { ownerID = session.user?.id }
-                session.stream.showRoom(roomID); await load(); if let initialMessage { await openContext(initialMessage) }
+                session.stream.showRoom(roomID)
+                if let initialMessage { await openContext(initialMessage) }
+                else { await load() }
             }
             .task(id: session.generation) { await session.restoreChatPreferences() }
             .onChange(of: session.streamRevision) { _, _ in if active && scenePhase == .active { Task { await load() } } }
@@ -260,11 +263,17 @@ struct RoomChatView: View {
                 keyboardVisible = false
             }
             .onChange(of: session.generation) { _, _ in dismissKeyboard(); invalidateMessageDeletion() }
-            .onChange(of: section) { _, value in dismissKeyboard(); invalidateMessageDeletion(); if value == "messages" { Task { await load(reconcile: true) } } }
+            .onChange(of: section) { _, value in
+                dismissKeyboard(); invalidateMessageDeletion()
+                if value == "messages" {
+                    if pendingContextJump { pendingContextJump = false }
+                    else { Task { await load(reconcile: true) } }
+                }
+            }
             .onChange(of: chatProblem != nil) { _, blocked in if blocked { dismissKeyboard() } }
-            .onChange(of: draft.text) { _, _ in persist() }
+            .onChange(of: draft.text) { _, _ in if !draft.pending { persist() } }
             .onChange(of: scenePhase) { _, value in if value == .active && active { Task { await load(reconcile: true) } } }
-            .onDisappear { dismissKeyboard(); invalidateMessageDeletion(); active = false; loadEpoch = UUID(); uploadTask?.cancel(); persist(); session.stream.showRoom(nil); preview = nil }
+            .onDisappear { dismissKeyboard(); invalidateMessageDeletion(); active = false; loadEpoch = UUID(); uploadTask?.cancel(); persist(); session.stream.hideRoom(roomID); preview = nil }
              .sheet(isPresented: $choosingFile) { DrivePicker { file in draft.file = file; persist() } }
             .sheet(isPresented: $choosingEmoji) { ReactionPicker { TextInsertion.insert($0, into: &draft.text, selection: &textSelection) } }
             .onChange(of: reporting?.id) { _, value in
@@ -428,11 +437,18 @@ struct RoomChatView: View {
         guard target["toRoomId"].string == roomID else { return }
         loadEpoch = UUID(); let epoch = loadEpoch
         do {
+            if room == nil {
+                let fresh = Record(try await session.call("chat/rooms/show", ["roomId": .string(roomID)]))
+                try Task.checkCancellation()
+                guard active, epoch == loadEpoch else { return }
+                if !fresh.id.isEmpty { room = fresh }
+            }
             let after = try await around(target)
             guard after.contains(where: { $0.id == target.id }) else { throw APIError(code: "NO_SUCH_MESSAGE", message: "此消息已不可用，未跳转到其他消息。") }
             let before = Record.list(try await session.call("chat/messages/room-timeline", ["roomId": .string(roomID), "limit": .number(30), "untilId": .string(target.id)]))
             guard active, epoch == loadEpoch, !Task.isCancelled else { return }
-            contextMode = true; messages = Records.merge(before, after, newestFirst: false, limit: 2000); hasMore = before.count == 30
+            contextMode = true; initialLoadCompleted = true; loadError = nil
+            messages = Records.merge(before, after, newestFirst: false, limit: 2000); hasMore = before.count == 30
             highlightedID = target.id; error = nil; scrollTarget = nil
             await Task.yield(); guard active, epoch == loadEpoch else { return }; scrollTarget = target.id
         } catch { if active && epoch == loadEpoch { self.error = error.localizedDescription } }
@@ -483,6 +499,7 @@ struct RoomChatView: View {
         let reconcile = needsReconcile && !older; if reconcile { needsReconcile = false }
         defer { loading = false; if active && needsReconcile && section == "messages" { Task { await load() } } }
         let epoch = loadEpoch
+        let startedInContextMode = contextMode
         retryOlder = older; loadError = nil
         do {
             let fresh = Record(try await session.call("chat/rooms/show", ["roomId": .string(roomID)])); try Task.checkCancellation()
@@ -490,6 +507,7 @@ struct RoomChatView: View {
             if fresh["invitationExists"].bool { messages = []; initialLoadCompleted = true; return }
             // This endpoint marks read; search/members/about never call it.
             guard section == "messages", !contextMode || older || reconcile else { return }
+            guard startedInContextMode || !contextMode else { return }
             var fields: [String: JSONValue] = ["roomId": .string(roomID), "limit": .number(reconcile ? 100 : 30)]
             if older, let id = messages.first?.id { fields["untilId"] = .string(id) }
             if contextMode && reconcile, let last = messages.last, let date = ChatDays.date(last["createdAt"].string) { fields["untilDate"] = .number(floor(date.timeIntervalSince1970 * 1000) + 1) }
@@ -498,12 +516,13 @@ struct RoomChatView: View {
             var lastCount = 0
             repeat {
                 let value = try await session.call("chat/messages/room-timeline", fields); try Task.checkCancellation()
-                guard active, epoch == loadEpoch, section == "messages", case .array = value else { return }
+                guard active, epoch == loadEpoch, section == "messages", startedInContextMode || !contextMode, case .array = value else { return }
                 let batch = Record.list(value).filter { $0["toRoomId"].string == roomID }; lastCount = batch.count
                 page = Records.merge(page, batch, newestFirst: false, limit: 2000)
                 if !reconcile || lastCount < 100 || page.count >= 2000 || oldFloor == nil || (page.first?.id ?? "") <= oldFloor! { break }
                 guard let cursor = page.first?.id, fields["untilId"]?.string != cursor else { break }; fields["untilId"] = .string(cursor)
             } while !Task.isCancelled
+            guard startedInContextMode || !contextMode else { return }
             if older { messages = Records.merge(messages, page, newestFirst: false, limit: 2000); hasMore = lastCount == 30 }
             else if reconcile { messages = page; hasMore = lastCount == 100 }
             else {

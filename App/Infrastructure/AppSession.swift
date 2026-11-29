@@ -254,6 +254,23 @@ final class AppSession {
         restoreChartPreferences()
         restoreTimelinePreferences()
     }
+    func retryStart() async {
+        guard !changingAccount, user == nil, !restoring else { return }
+        restoring = true
+        error = nil
+        defer {
+            restoring = false
+            Task { await nativePush.resume() }
+        }
+        do {
+            if !testMode, !keychainResetBlocked, let secret = try KeychainStore.load() {
+                try await install(token: secret.token, expectedID: secret.userID)
+            }
+        } catch { self.error = error.localizedDescription }
+        reloadAccounts()
+        if meta.isNull { Task { await refreshMeta() } }
+        if emojis.isEmpty { Task { await refreshEmojis() } }
+    }
     #if DEBUG
     private func applyFourTabTestNotice() async {
         guard testMode, !isolatedBackend, let owner = user?.id else { return }
@@ -322,9 +339,13 @@ final class AppSession {
             try KeychainStore.save(secret)
         }
         if user?.id != account.id {
+            let switchingExistingUser = user != nil
             store?.cancelPendingSnapshots()
             generation = UUID(); stream.stop(); admin.clear(); security.clear()
-            await api.cancelAll(); nativePush.logout(preservePreference: true, preservePendingNotice: restoring && user == nil)
+            await api.cancelAll()
+            if switchingExistingUser {
+                nativePush.logout(preservePreference: true, preservePendingNotice: false)
+            }
             clearAccountMemory()
         }
         self.token = token; user = account; error = nil; authorizationRequired = false
@@ -380,7 +401,7 @@ final class AppSession {
         pendingFollowRequestBadge = nil; followRequestRevision += 1
         badges = NotificationBadges(); unreadAttempt = nil; unreadRefreshQueued = false; notificationRevision = 0; chartPreferences = KpopPreferences(); recentEmojis = []
         timelinePreferences = TimelinePreferences(); timelineNotice = nil; newestTimelineNote = nil; latestNoteEvent = nil
-        stream.clearAllCaptures(); stream.showTimeline(nil)
+        stream.clearContext()
         InlineEmojiStore.shared.clear(); try? PrivateFiles.clear(); URLCache.shared.removeAllCachedResponses()
     }
     func open(_ route: AppRoute, owner: String, generation expected: UUID) {

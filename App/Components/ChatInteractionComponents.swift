@@ -57,7 +57,7 @@ struct PrivateInlineAttachment: View {
                 PrivateInlineImage(attachment: attachment, active: mediaActive, open: open)
             } else if voice {
                 Button { Task { await play() } } label: { Label(playing ? "暂停语音" : "播放语音", systemImage: playing ? "pause.fill" : "waveform").frame(minWidth: 130, minHeight: 44) }.disabled(loading)
-                Button("查看与保存语音", action: open).font(.caption).frame(minHeight: 44)
+                Button("查看与保存语音") { stopPlayback(); open() }.font(.caption).frame(minHeight: 44)
             } else {
                 Button(action: open) { Label(attachment["name"].string ?? "附件", systemImage: picture ? "photo" : "paperclip").lineLimit(2).frame(minHeight: 44) }
             }
@@ -66,21 +66,30 @@ struct PrivateInlineAttachment: View {
         }.task { active = true }
             .onDisappear { active = false; clear() }
             .onChange(of: session.generation) { _, _ in active = false; clear() }
+            .onChange(of: mediaActive) { _, isMediaActive in if !isMediaActive { stopPlayback() } }
             .onChange(of: session.activeVoiceAttachmentID) { _, id in if id != attachment.id { player?.pause(); playing = false } }
-            .onChange(of: scenePhase) { _, phase in if phase != .active { player?.pause(); playing = false } }
-            .task(id: playing) { if playing { try? await Task.sleep(for: .milliseconds(250)); while playing && !Task.isCancelled { if player?.isPlaying != true { playing = false }; try? await Task.sleep(for: .milliseconds(250)) } } }
+            .onChange(of: scenePhase) { _, phase in if phase != .active { stopPlayback() } }
+            .task(id: playing) {
+                if playing {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    while playing && !Task.isCancelled {
+                        if player?.isPlaying != true { stopPlayback(); break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                }
+            }
     }
     private func content() async throws -> Data {
-        guard active, scenePhase == .active, attachment["size"].int <= 50 * 1024 * 1024, let token = session.token else { throw APIError.invalidResponse }
+        guard active, mediaActive, scenePhase == .active, attachment["size"].int <= 50 * 1024 * 1024, let token = session.token else { throw APIError.invalidResponse }
         return try await session.api.privateAttachment(id: attachment.id, token: token)
     }
     private func play() async {
-        guard !loading else { return }
-        if playing { player?.pause(); playing = false; return }
+        guard !loading, mediaActive else { return }
+        if playing { stopPlayback(); return }
         loading = true; defer { loading = false }; let owner = session.generation
         do {
             // Reauthorize each play, including resuming after a pause or returning to the foreground.
-            let data = try await content(); guard active, owner == session.generation, scenePhase == .active, !Task.isCancelled else { return }
+            let data = try await content(); guard active, mediaActive, owner == session.generation, scenePhase == .active, !Task.isCancelled else { return }
             let position = player?.currentTime ?? 0
             session.activeVoiceAttachmentID = attachment.id
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
@@ -89,5 +98,19 @@ struct PrivateInlineAttachment: View {
             playing = audio.play(); error = playing ? nil : "语音暂时无法播放。"
         } catch { if active && owner == session.generation { self.error = "语音不可用或权限已变化，请重试。" } }
     }
-    private func clear() { player?.stop(); player = nil; playing = false }
+    private func stopPlayback() {
+        player?.pause()
+        playing = false
+        if session.activeVoiceAttachmentID == attachment.id {
+            session.activeVoiceAttachmentID = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+    private func clear() {
+        player?.stop(); player = nil; playing = false
+        if session.activeVoiceAttachmentID == attachment.id {
+            session.activeVoiceAttachmentID = nil
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
 }

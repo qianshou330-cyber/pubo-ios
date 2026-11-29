@@ -20,7 +20,10 @@ struct AvatarDecorationsView: View {
                         Slider(value: numeric(index, "offsetX"), in: -0.25...0.25) { Text("水平位置") }
                         Slider(value: numeric(index, "offsetY"), in: -0.25...0.25) { Text("垂直位置") }
                         Toggle("水平翻转", isOn: Binding(get: { selected.indices.contains(index) && selected[index]["flipH"].bool }, set: { update(index, "flipH", .bool($0)) }))
-                        Button("移除", role: .destructive) { selected.remove(at: index) }
+                        Button("移除", role: .destructive) {
+                            guard selected.indices.contains(index) else { return }
+                            selected.remove(at: index)
+                        }.buttonStyle(.borderless)
                     }
                 }
             }

@@ -19,6 +19,10 @@ struct ProfileView: View {
     @State private var showMyQR = false
     @State private var scannedUserID: String?
     @State private var showScannedProfile = false
+    @State private var loadedContext: String?
+    @State private var profileRequestID = UUID()
+    @State private var notesRequestID = UUID()
+    private var context: String { "\(session.generation.uuidString)|\(userID)" }
     private var own: Bool { session.user?.id == userID }
     var body: some View {
         List {
@@ -76,7 +80,7 @@ struct ProfileView: View {
             if !busy && !loadingProfile, let error { ErrorBanner(message: error) { Task { await load() } } }
             if let user, !user["pinnedNotes"].array.isEmpty { Section("置顶帖子") { ForEach(Record.list(user["pinnedNotes"])) { NoteCard(note: $0) } }.listRowBackground(PUBOTheme.panel) }
             Section("帖子") { ForEach(notes) { NoteCard(note: $0) }; if hasMore && !notes.isEmpty { Button("加载更多") { Task { await loadNotes(older: true) } }.disabled(busy) } }.listRowBackground(PUBOTheme.panel)
-        }.puboForm().navigationTitle(own ? "我的主页" : "个人主页").task { await load() }.refreshable { await load() }
+        }.puboForm().navigationTitle(own ? "我的主页" : "个人主页").task(id: context) { await loadForContext() }.refreshable { await load() }
             .toolbar {
                 if own {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -103,21 +107,58 @@ struct ProfileView: View {
                 Button("保留", role: .cancel) { followConfirmation = nil }.accessibilityIdentifier("profile.keepFollow")
             }
     }
+    private func loadForContext() async {
+        let current = context
+        guard loadedContext != current else { return }
+        profileRequestID = UUID()
+        notesRequestID = UUID()
+        user = nil; notes = []; error = nil; hasMore = true; followNeedsRefresh = false
+        loadingProfile = false; busy = false
+        await load()
+    }
     private func load() async {
         guard !loadingProfile else { return }
+        let current = context, attempt = UUID()
+        profileRequestID = attempt
         loadingProfile = true
-        defer { loadingProfile = false }
-        do { user = Record(try await session.call("users/show", ["userId": .string(userID)])); followNeedsRefresh = false; error = nil; loadingProfile = false; await loadNotes() }
-        catch { self.error = error.localizedDescription }
+        defer { if profileRequestID == attempt { loadingProfile = false } }
+        do {
+            let fresh = Record(try await session.call("users/show", ["userId": .string(userID)]))
+            try Task.checkCancellation()
+            guard profileRequestID == attempt, context == current else { return }
+            user = fresh; loadedContext = current; followNeedsRefresh = false; error = nil
+            if profileRequestID == attempt { loadingProfile = false }
+            await loadNotes(force: true)
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled && profileRequestID == attempt && context == current {
+                self.error = error.localizedDescription
+            }
+        }
     }
-    private func loadNotes(older: Bool = false) async {
-        guard !busy else { return }; busy = true; defer { busy = false }
+    private func loadNotes(older: Bool = false, force: Bool = false) async {
+        guard force || !busy else { return }
+        let current = context, attempt = UUID()
+        notesRequestID = attempt
+        busy = true
+        defer { if notesRequestID == attempt { busy = false } }
         do {
             var fields: [String: JSONValue] = ["userId": .string(userID), "limit": .number(20)]
-            if older, let id = notes.last?.id { fields["untilId"] = .string(id) }
+            let previousLastID = older ? notes.last?.id : nil
+            if let previousLastID { fields["untilId"] = .string(previousLastID) }
             let result = Record.list(try await session.call("users/notes", fields))
-            notes = older ? Records.merge(notes, result) : result; hasMore = result.count == 20
-        } catch { self.error = error.localizedDescription }
+            try Task.checkCancellation()
+            guard notesRequestID == attempt, context == current else { return }
+            let merged = older ? Records.merge(notes, result, limit: 10_000) : result
+            notes = merged
+            let advanced = !older || merged.last?.id != previousLastID
+            hasMore = result.count == 20 && advanced
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled && notesRequestID == attempt && context == current {
+                self.error = error.localizedDescription
+            }
+        }
     }
     private func follow(_ action: ProfileFollowAction) async {
         guard !busy, !followNeedsRefresh else { return }
@@ -243,7 +284,7 @@ struct EditProfileView: View {
                 mediaRow("背景图", field: "bannerId", file: banner)
                 Section("附加资料") {
                     ForEach($profileFields) { $field in
-                        VStack { TextField("名称", text: $field.name); TextField("内容", text: $field.value, axis: .vertical); Button("移除此项", role: .destructive) { profileFields.removeAll { $0.id == field.id } } }
+                        VStack { TextField("名称", text: $field.name); TextField("内容", text: $field.value, axis: .vertical); Button("移除此项", role: .destructive) { profileFields.removeAll { $0.id == field.id } }.buttonStyle(.borderless) }
                     }
                     if profileFields.count < 16 { Button("添加附加资料") { profileFields.append(ProfileField()) } }
                 }

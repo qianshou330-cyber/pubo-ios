@@ -4,6 +4,7 @@ import PUBOCore
 struct AuthView: View {
     var addingAccount = false
     @Environment(AppSession.self) private var session
+    @Environment(\.dismiss) private var dismiss
     @State private var flow: AuthFlow?
     @State private var lastEntry = "login"
     @AccessibilityFocusState private var restoredFocus: String?
@@ -14,6 +15,16 @@ struct AuthView: View {
         NavigationStack(path: $homePath) {
             ScrollView {
                 VStack(spacing: 16) {
+                    if addingAccount {
+                        HStack {
+                            Spacer()
+                            Button("关闭") { dismiss() }.frame(minHeight: 44).accessibilityIdentifier("auth.dismissAdding")
+                        }
+                    }
+                    if !addingAccount, let error = session.error {
+                        ErrorBanner(message: error) { Task { await session.retryStart() } }
+                            .accessibilityIdentifier("auth.restoreRetry")
+                    }
                     VStack(spacing: 0) {
                         Text("通过帖子连接在一起的网络").font(.system(size: bodySize)).multilineTextAlignment(.center)
                         VStack(spacing: 10) {
@@ -32,14 +43,16 @@ struct AuthView: View {
                         .padding(.top, 42)
                     if !addingAccount && !session.savedAccounts.isEmpty { NavigationLink("选择已保存的 PUBO 账号") { AccountManagerView() } }
                     policyLinks
-                    HomeAnnouncements(refreshID: 0) { homePath.append($0) }
-                    NavigationLink("查看全部站内公告") { AnnouncementsView() }
-                    HomeChartPanel(refreshID: 0) { destination in
-                        if case .history(let key, let song, let chart) = destination { songSelection = ChartSongSelection(key: key, song: song, chart: chart) }
-                        else { homePath.append(destination) }
+                    if !addingAccount {
+                        HomeAnnouncements(refreshID: 0) { homePath.append($0) }
+                        NavigationLink("查看全部站内公告") { AnnouncementsView() }
+                        HomeChartPanel(refreshID: 0) { destination in
+                            if case .history(let key, let song, let chart) = destination { songSelection = ChartSongSelection(key: key, song: song, chart: chart) }
+                            else { homePath.append(destination) }
+                        }
+                        GuestFeed()
                     }
-                    GuestFeed()
-                }.frame(maxWidth: 430).padding(.horizontal, 16).padding(.top, 60).padding(.bottom, 32).frame(maxWidth: .infinity)
+                }.frame(maxWidth: 430).padding(.horizontal, 16).padding(.top, addingAccount ? 16 : 60).padding(.bottom, 32).frame(maxWidth: .infinity)
             }.puboScreen()
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: HomeDestination.self) { $0.view }
@@ -59,7 +72,10 @@ struct AuthView: View {
     }
     private func open(registration: Bool) {
         lastEntry = registration ? "register" : "login"
-        flow = AuthFlow(registration: registration, session: session, addingAccount: addingAccount)
+        flow = AuthFlow(registration: registration, session: session, addingAccount: addingAccount) {
+            close()
+            if addingAccount { dismiss() }
+        }
     }
     private func close() {
         flow?.close(); flow = nil; restoredFocus = lastEntry

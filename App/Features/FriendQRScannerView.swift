@@ -20,7 +20,7 @@ struct FriendQRScannerView: View {
     var body: some View {
         let epoch = captureEpoch
         VStack(spacing: 20) {
-            if authorized && visible && phase == .active && !accepted {
+            if authorized && visible && phase == .active && !accepted && !showMyQR {
                 UserQRPreview(onCode: { receive($0, epoch: epoch) }, onFailure: {
                     guard visible, phase == .active, epoch == captureEpoch, ownerGeneration == session.generation else { return }
                     error = $0; authorized = false
@@ -52,6 +52,7 @@ struct FriendQRScannerView: View {
             .onDisappear { visible = false; captureEpoch = UUID() }
             .task(id: visible) { if visible { await requestCamera() } }
             .onChange(of: phase) { _, _ in captureEpoch = UUID() }
+            .onChange(of: showMyQR) { _, _ in captureEpoch = UUID() }
             .onChange(of: session.generation) { _, _ in accepted = true; authorized = false; showMyQR = false; captureEpoch = UUID() }
             .sheet(isPresented: $showMyQR) {
                 NavigationStack {
@@ -74,7 +75,7 @@ struct FriendQRScannerView: View {
         if !allowed { error = "未获得相机权限。可在系统设置中允许相机，或改用用户名搜索。" }
     }
     private func receive(_ code: String, epoch: UUID) {
-        guard visible, phase == .active, epoch == captureEpoch, ownerGeneration == session.generation, !accepted else { return }
+        guard visible, phase == .active, !showMyQR, epoch == captureEpoch, ownerGeneration == session.generation, !accepted else { return }
         guard let id = UserQRCode.userID(from: code) else { error = "这不是有效的 PUBO 用户二维码。请扫描用户主页二维码。"; return }
         accepted = true; onUser(id)
     }

@@ -10,13 +10,13 @@ import PUBOCore
         session?.cancel()
         if let identifier = activeID { finish(identifier, result: nil, error: CancellationError()) }
     }
-    func login(api: APIClient) async throws -> String {
+    func login(api: APIClient, ephemeral: Bool = false) async throws -> String {
         guard session == nil else { throw APIError(code: "AUTH_BUSY", message: "请先完成当前授权。") }
         let identifier = UUID().uuidString
         activeID = identifier
         defer { session = nil; continuation = nil; activeID = nil }
         var url = URLComponents(string: "https://bolubo.com/miauth/\(identifier)")!
-        let permissions = ["read:account", "write:account", "read:blocks", "write:blocks", "read:drive", "write:drive", "read:following", "write:following", "write:notes", "read:notifications", "write:notifications", "read:reactions", "write:reactions", "read:chat", "write:chat", "write:report-abuse", "read:favorites", "write:favorites", "write:votes", "read:channels", "write:channels", "read:gallery", "write:gallery", "read:gallery-likes", "write:gallery-likes", "read:mutes", "write:mutes", "read:invite-codes", "write:invite-codes"]
+        let permissions = ["read:account", "write:account", "read:blocks", "write:blocks", "read:drive", "write:drive", "read:following", "write:following", "write:notes", "read:notifications", "write:notifications", "read:reactions", "write:reactions", "read:chat", "write:chat", "write:report-abuse", "read:favorites", "write:favorites", "read:clip-favorite", "write:clip-favorite", "write:votes", "read:channels", "write:channels", "read:gallery", "write:gallery", "read:gallery-likes", "write:gallery-likes", "read:mutes", "write:mutes", "read:invite-codes", "write:invite-codes"]
         url.queryItems = [URLQueryItem(name: "name", value: "PUBO iPhone"), URLQueryItem(name: "callback", value: "pubonative://auth"), URLQueryItem(name: "permission", value: permissions.joined(separator: ","))]
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
@@ -24,7 +24,7 @@ import PUBOCore
                 Task { @MainActor in self?.finish(identifier, result: result, error: error) }
             }
             session?.presentationContextProvider = self
-            session?.prefersEphemeralWebBrowserSession = false
+            session?.prefersEphemeralWebBrowserSession = ephemeral
             if session?.start() != true { finish(identifier, result: nil, error: APIError(code: "AUTH_UNAVAILABLE", message: "无法打开安全登录窗口。")) }
         }
         guard callback.scheme == "pubonative", callback.host == "auth", URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "session" })?.value == identifier else { throw APIError.invalidResponse }

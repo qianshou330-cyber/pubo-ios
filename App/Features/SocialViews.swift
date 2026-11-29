@@ -189,7 +189,17 @@ struct PollEditor: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("投票").font(.headline)
             ForEach(draft.choices.indices, id: \.self) { index in
-                HStack { TextField("选项 \(index + 1)", text: $draft.choices[index]).textFieldStyle(.roundedBorder).accessibilityIdentifier("poll.option.\(index)"); if draft.choices.count > 2 { Button { draft.choices.remove(at: index) } label: { Image(systemName: "minus.circle").frame(width: 44, height: 44) }.accessibilityLabel("删除选项 \(index + 1)") } }
+                HStack {
+                    TextField("选项 \(index + 1)", text: Binding(
+                        get: { draft.choices.indices.contains(index) ? draft.choices[index] : "" },
+                        set: { if draft.choices.indices.contains(index) { draft.choices[index] = $0 } }
+                    )).textFieldStyle(.roundedBorder).accessibilityIdentifier("poll.option.\(index)")
+                    if draft.choices.count > 2 {
+                        Button {
+                            if draft.choices.indices.contains(index) { draft.choices.remove(at: index) }
+                        } label: { Image(systemName: "minus.circle").frame(width: 44, height: 44) }.accessibilityLabel("删除选项 \(index + 1)")
+                    }
+                }
             }
             if draft.choices.count < 10 { Button("添加选项") { draft.choices.append("") } }
             Toggle("允许多选", isOn: $draft.multiple)

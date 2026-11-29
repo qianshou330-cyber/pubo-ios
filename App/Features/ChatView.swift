@@ -200,8 +200,14 @@ struct ChatView: View {
                 guard !Task.isCancelled else { return }
                 active = true; traceLoad("appear"); session.stream.showChat(peer.id)
                 recorder.onAutoFinish = { success in
-                    if success { Task { await voice() } }
-                    else { recorder.cancel(); error = "语音录制已中断，请重试。" }
+                    if success {
+                        if !busy && attachments.count < 10 {
+                            Task { await voice() }
+                        } else {
+                            recorder.cancel()
+                            error = attachments.count >= 10 ? "已达附件数量上限，自动结束的语音未添加。" : "当前有发送或上传进行中，自动结束的语音未添加，请稍后重试。"
+                        }
+                    } else { recorder.cancel(); error = "语音录制已中断，请重试。" }
                 }
                 Task { await session.ensureEmojisLoaded() }
                 #if DEBUG
@@ -245,7 +251,7 @@ struct ChatView: View {
                 #endif
                 dismissKeyboard()
                 recorder.onAutoFinish = nil
-                active = false; loadOwnership.invalidate(); contextOwnership.invalidate(); traceLoad("disappear"); stickerTask?.cancel(); forwardToastTask?.cancel(); exitMultiSelect(); forwardingPayload = nil; syncEpoch = UUID(); recorder.cancel(); saveDraft(); session.stream.showChat(nil) }
+                active = false; loadOwnership.invalidate(); contextOwnership.invalidate(); traceLoad("disappear"); stickerTask?.cancel(); forwardToastTask?.cancel(); exitMultiSelect(); forwardingPayload = nil; syncEpoch = UUID(); recorder.cancel(); saveDraft(); session.stream.hideChat(peer.id) }
     }
     var body: some View {
         chatLifecycle
@@ -295,7 +301,7 @@ struct ChatView: View {
                         .frame(width: 44, height: 44)
                         .foregroundStyle(recorder.recording ? .red : PUBOTheme.secondary)
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(busy || attachments.count >= 10).accessibilityLabel(recorder.recording ? "结束并添加语音" : "录制语音").accessibilityIdentifier("chat.voice")
+                }.buttonStyle(.plain).disabled(busy || (!recorder.recording && attachments.count >= 10)).accessibilityLabel(recorder.recording ? "结束并添加语音" : "录制语音").accessibilityIdentifier("chat.voice")
                 Button { flushComposerText(); dismissKeyboard(); choosingEmoji = true } label: {
                     Image(systemName: "face.smiling")
                         .frame(width: 44, height: 44)
@@ -914,11 +920,21 @@ struct ChatView: View {
         }
     }
     private func voice() async {
-        guard !busy, attachments.count < 10 else { return }
-        do {
-            if recorder.recording { busy = true; defer { busy = false }; let data = try recorder.finish(); attachments.append(try await session.upload(data: data, name: "语音.m4a", mime: "audio/mp4", peer: peer.id, voice: true)); saveDraft() }
-            else { session.activeVoiceAttachmentID = nil; try await recorder.start() }
-        } catch { self.error = error.localizedDescription }
+        if recorder.recording {
+            guard !busy else { return }
+            guard attachments.count < 10 else { recorder.cancel(); error = "已达附件数量上限，未能添加语音。"; return }
+            busy = true; defer { busy = false }
+            do {
+                let data = try recorder.finish()
+                attachments.append(try await session.upload(data: data, name: "语音.m4a", mime: "audio/mp4", peer: peer.id, voice: true))
+                saveDraft()
+            } catch { self.error = error.localizedDescription }
+        } else {
+            guard !busy, attachments.count < 10 else { return }
+            do { session.activeVoiceAttachmentID = nil; try await recorder.start() }
+            catch is CancellationError { }
+            catch { self.error = error.localizedDescription }
+        }
     }
 }
 
@@ -935,39 +951,66 @@ struct PrivateAttachmentView: View {
     @State private var localURL: URL?
     @State private var error: String?
     @State private var gifImage: SDAnimatedImage?
+    @State private var previewImage: UIImage?
     @State private var imagePreviewDisabled = false
+    @State private var loadAttempt = UUID()
     var body: some View {
         NavigationStack {
             Group {
                 if let error { ErrorBanner(message: error) }
-                else if let data, let localURL { AttachmentPreviewContent(data: data, url: localURL, mime: attachment["mime"].string ?? "application/octet-stream", name: attachment["name"].string ?? "私信附件", gifImage: gifImage, imagePreviewDisabled: imagePreviewDisabled) }
+                else if let data, let localURL { AttachmentPreviewContent(data: data, url: localURL, mime: attachment["mime"].string ?? "application/octet-stream", name: attachment["name"].string ?? "私信附件", gifImage: gifImage, previewImage: previewImage, imagePreviewDisabled: imagePreviewDisabled) }
                 else { ProgressView("正在验证附件权限…") }
             }.puboScreen().navigationTitle(attachment["name"].string ?? "私信附件").navigationBarTitleDisplayMode(.inline).toolbar { Button("关闭") { dismiss() } }
-                .task(id: "\(session.generation)-\(scenePhase == .active)") {
+                .task(id: session.generation) {
                     clear(); error = nil
-                    guard scenePhase == .active else { return }
-                    do {
-                        guard let token = session.token else { throw APIError.invalidResponse }
-                        guard attachment["size"].int <= 50 * 1024 * 1024 else { throw APIError(code: "FILE_TOO_LARGE", message: "附件超过首版 50 MB 预览上限，请在网页打开。") }
-                        let epoch = session.generation
-                        let content = try await session.api.privateAttachment(id: attachment.id, token: token)
-                        guard epoch == session.generation, !Task.isCancelled else { return }
-                        var decoded: SDAnimatedImage?
-                        var previewDisabled = false
-                        if PrivateImageDecoder.isGIF(content) {
-                            do { decoded = try await PrivateImageDecoder.decode(content, maxPixel: 1280) as? SDAnimatedImage }
-                            catch { previewDisabled = true }
-                        }
-                        guard epoch == session.generation, scenePhase == .active, !Task.isCancelled else { return }
-                        let ext = UTType(mimeType: attachment["mime"].string ?? "")?.preferredFilenameExtension ?? "bin"
-                        let file = FileManager.default.temporaryDirectory.appendingPathComponent("pubo-private-\(UUID().uuidString).\(ext)")
-                        try content.write(to: file, options: [.atomic, .completeFileProtection])
-                        gifImage = decoded; imagePreviewDisabled = previewDisabled; localURL = file; data = content
-                    } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-                }.onDisappear { clear() }
+                    await load()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .background {
+                        loadAttempt = UUID()
+                        clear()
+                    } else if phase == .active && data == nil && error == nil {
+                        Task { await load() }
+                    }
+                }
+                .onDisappear { loadAttempt = UUID(); clear() }
         }
     }
-    private func clear() { data = nil; gifImage = nil; imagePreviewDisabled = false; if let localURL { try? FileManager.default.removeItem(at: localURL) }; localURL = nil }
+    private func load() async {
+        guard scenePhase != .background else { return }
+        let attempt = UUID()
+        loadAttempt = attempt
+        do {
+            guard let token = session.token else { throw APIError.invalidResponse }
+            guard attachment["size"].int <= 50 * 1024 * 1024 else { throw APIError(code: "FILE_TOO_LARGE", message: "附件超过首版 50 MB 预览上限，请在网页打开。") }
+            let epoch = session.generation
+            let content = try await session.api.privateAttachment(id: attachment.id, token: token)
+            guard attempt == loadAttempt, epoch == session.generation, !Task.isCancelled else { return }
+            let mime = attachment["mime"].string ?? ""
+            var decodedGIF: SDAnimatedImage?
+            var decodedImage: UIImage?
+            var previewDisabled = false
+            if PrivateImageDecoder.isGIF(content) {
+                do {
+                    let decoded = try await PrivateImageDecoder.decode(content, maxPixel: 1280)
+                    if let animated = decoded as? SDAnimatedImage { decodedGIF = animated }
+                    else { decodedImage = decoded }
+                } catch { previewDisabled = true }
+            } else if mime.hasPrefix("image/") {
+                do { decodedImage = try await PrivateImageDecoder.decode(content, maxPixel: 2048) }
+                catch { previewDisabled = true }
+            }
+            guard attempt == loadAttempt, epoch == session.generation, scenePhase != .background, !Task.isCancelled else { return }
+            let ext = UTType(mimeType: mime)?.preferredFilenameExtension ?? "bin"
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("pubo-private-\(UUID().uuidString).\(ext)")
+            try content.write(to: file, options: [.atomic, .completeFileProtection])
+            clear()
+            gifImage = decodedGIF; previewImage = decodedImage; imagePreviewDisabled = previewDisabled; localURL = file; data = content; error = nil
+        } catch {
+            if attempt == loadAttempt && !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+    private func clear() { data = nil; gifImage = nil; previewImage = nil; imagePreviewDisabled = false; if let localURL { try? FileManager.default.removeItem(at: localURL) }; localURL = nil }
 }
 
 

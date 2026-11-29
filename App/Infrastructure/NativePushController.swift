@@ -132,7 +132,7 @@ import PUBOCore
         let retainedNotice = preservePendingNotice ? pending : nil
         openAttempt = UUID()
         epoch = UUID(); let inFlight = registrationTask; registrationTask?.cancel(); registrationTask = nil
-        if let session, !session.testMode {
+        if let session, !session.testMode, (session.user != nil || session.token != nil) {
             if !preservePreference, let owner = session.user?.id { UserDefaults.standard.removeObject(forKey: preference(owner)) }
             if let token = session.token {
                 let api = session.api; let fields = operation()
@@ -155,11 +155,18 @@ import PUBOCore
         do {
             if notice.kind == .chat {
                 let message = Record(try await session.call("chat/messages/show", ["messageId": .string(notice.eventID)]))
-                guard openAttempt == attempt, generation == session.generation, message.id == notice.eventID, message["recalledAt"].isNull, message["toUserId"].string == session.user?.id else { return }
-                let peerID = message["fromUserId"].string ?? ""
-                let peer = Record(try await session.call("users/show", ["userId": .string(peerID)]))
-                guard openAttempt == attempt, generation == session.generation, notice.belongs(to: session.user?.id), peer.id == peerID else { return }
-                session.open(.chat(userID: peer.id), owner: notice.accountID, generation: generation)
+                guard openAttempt == attempt, generation == session.generation, message.id == notice.eventID, message["recalledAt"].isNull else { return }
+                if let roomID = message["toRoomId"].string, !roomID.isEmpty {
+                    let room = Record(try await session.call("chat/rooms/show", ["roomId": .string(roomID)]))
+                    guard openAttempt == attempt, generation == session.generation, notice.belongs(to: session.user?.id), room.id == roomID else { return }
+                    session.open(.room(room.id), owner: notice.accountID, generation: generation)
+                } else {
+                    guard message["toUserId"].string == session.user?.id else { return }
+                    let peerID = message["fromUserId"].string ?? ""
+                    let peer = Record(try await session.call("users/show", ["userId": .string(peerID)]))
+                    guard openAttempt == attempt, generation == session.generation, notice.belongs(to: session.user?.id), peer.id == peerID else { return }
+                    session.open(.chat(userID: peer.id), owner: notice.accountID, generation: generation)
+                }
             } else {
                 let values = Record.list(try await session.call("i/notifications", ["limit": .number(100)]))
                 guard openAttempt == attempt, generation == session.generation, notice.belongs(to: session.user?.id) else { return }

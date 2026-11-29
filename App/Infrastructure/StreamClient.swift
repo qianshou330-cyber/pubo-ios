@@ -54,6 +54,11 @@ private final class StreamRedirectGuard: NSObject, URLSessionTaskDelegate {
         }
     }
     func clearAllCaptures() { captureOwners = [:]; captureNotes([]) }
+    func clearContext() {
+        captureOwners = [:]; captured = []
+        timeline = nil; timelineParameters = [:]; timelineChannelID = "timeline-" + UUID().uuidString
+        peerID = nil; roomID = nil
+    }
     func readVisibleNotifications() {
         guard let socket else { return }
         Task {
@@ -68,7 +73,15 @@ private final class StreamRedirectGuard: NSObject, URLSessionTaskDelegate {
         guard peerID != id else { return }
         peerID = id; roomID = nil; reconnectForContext()
     }
+    func hideChat(_ id: String) {
+        guard peerID == id else { return }
+        showChat(nil)
+    }
     func showRoom(_ id: String?) { guard roomID != id else { return }; roomID = id; peerID = nil; reconnectForContext() }
+    func hideRoom(_ id: String) {
+        guard roomID == id else { return }
+        showRoom(nil)
+    }
     private func reconnectForContext() {
         guard let token = currentToken else { return }
         stop(); start(token: token)
@@ -96,12 +109,17 @@ private final class StreamRedirectGuard: NSObject, URLSessionTaskDelegate {
                     self.session = session
                     let socket = session.webSocketTask(with: request)
                     self.socket = socket; socket.resume()
+                    let initialTimelineID = self.timelineChannelID
                     var channels: [(String, [String: JSONValue])] = [("main", [:])]
                     if let peer = self.peerID { channels.append(("chatUser", ["otherId": .string(peer)])) }
                     else if let room = self.roomID { channels.append(("chatRoom", ["roomId": .string(room)])) }
                     else if let timeline = self.timeline, ["home", "local", "hybrid", "global"].contains(timeline) { channels.append((timeline + "Timeline", self.timelineParameters)) }
                     for (channel, parameters) in channels {
-                        let packet: JSONValue = .object(["type": .string("connect"), "body": .object(["channel": .string(channel), "id": .string(channel.hasSuffix("Timeline") ? self.timelineChannelID : channel), "params": .object(parameters)])])
+                        let isTimeline = channel.hasSuffix("Timeline")
+                        if isTimeline {
+                            guard self.timelineChannelID == initialTimelineID, self.peerID == nil, self.roomID == nil, self.socket === socket else { continue }
+                        }
+                        let packet: JSONValue = .object(["type": .string("connect"), "body": .object(["channel": .string(channel), "id": .string(isTimeline ? initialTimelineID : channel), "params": .object(parameters)])])
                         try await socket.send(.data(try JSONEncoder().encode(packet)))
                     }
                     for id in self.captured { try await self.send(.object(["type": .string("sr"), "body": .object(["id": .string(id)])]), socket: socket) }

@@ -18,7 +18,7 @@ enum KeyboardControl {
     static func flushActiveTextView(matching identifier: String) -> String? {
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows where !window.isHidden {
+            for window in windowScene.windows.reversed() where !window.isHidden {
                 if let textView = findTextView(in: window, identifier: identifier) {
                     if textView.markedTextRange != nil {
                         textView.unmarkText()
@@ -31,13 +31,15 @@ enum KeyboardControl {
     }
 
     private static func findTextView(in view: UIView, identifier: String) -> UITextView? {
-        if let textView = view as? UITextView, textView.accessibilityIdentifier == identifier {
-            return textView
-        }
-        for subview in view.subviews {
+        for subview in view.subviews.reversed() {
             if let found = findTextView(in: subview, identifier: identifier) {
                 return found
             }
+        }
+        if let textView = view as? UITextView,
+           textView.accessibilityIdentifier == identifier,
+           textView.isFirstResponder {
+            return textView
         }
         return nil
     }
@@ -49,6 +51,7 @@ struct CursorTextEditor: UIViewRepresentable {
     @Binding var selection: NSRange
     var focused: Binding<Bool>? = nil
     var enabled = true
+    var rejectsInput = false
     var identifier: String
     var placeholder: String
     var minimumHeight: CGFloat = 44
@@ -85,7 +88,7 @@ struct CursorTextEditor: UIViewRepresentable {
             }
         }
         if let focused {
-            let target = focused.wrappedValue
+            let target = enabled ? focused.wrappedValue : false
             if target != coordinator.lastAppliedFocused {
                 coordinator.lastAppliedFocused = target
                 if target {
@@ -149,6 +152,9 @@ struct CursorTextEditor: UIViewRepresentable {
             if textChanged {
                 view.invalidateIntrinsicContentSize()
             }
+        }
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            !parent.rejectsInput
         }
         func textViewDidChange(_ view: UITextView) {
             syncFromView(view)

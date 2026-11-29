@@ -52,7 +52,7 @@ struct VerificationApplicationView: View {
             .onDisappear { clearSensitive() }
             .onChange(of: scenePhase) { _, phase in if phase != .active { clearSensitive() } else { task = Task { await load() } } }
     }
-    private func clearSensitive() { revision = UUID(); task?.cancel(); task = nil; documents = [:]; explanation = ""; contact = ""; consent = false; application = .null; loaded = false }
+    private func clearSensitive(cancelTask: Bool = true) { revision = UUID(); if cancelTask { task?.cancel(); task = nil }; documents = [:]; explanation = ""; contact = ""; consent = false; application = .null; loaded = false }
     private func load() async {
         let request = revision
         do { let result = try await session.call("verification/show"); try Task.checkCancellation(); guard revision == request, scenePhase == .active else { return }; application = result; loaded = true; error = nil; if !result.isNull { category = result["requestedType"].string ?? "actor"; explanation = result["description"].string ?? ""; contact = result["contact"].string ?? "" } }
@@ -82,11 +82,11 @@ struct VerificationApplicationView: View {
         } catch { self.error = error.localizedDescription }
     }
     private func withdraw() async {
-        guard !busy else { return }; busy = true; defer { busy = false }
+        guard !busy else { return }; busy = true; defer { busy = false; task = nil }
         do {
             do { _ = try await session.call("verification/withdraw", mutation: true) } catch { if (error as? APIError)?.code != "OUTCOME_UNKNOWN" { throw error } }
             let result = try await session.call("verification/show"); guard result.isNull || !["pending", "approved"].contains(result["status"].string ?? "") else { throw APIError.uncertain }
-            clearSensitive(); application = result; loaded = true; error = "已撤回"; try await session.refreshUser()
+            clearSensitive(cancelTask: false); application = result; loaded = true; error = "已撤回"; try await session.refreshUser()
         } catch { self.error = error.localizedDescription }
     }
 }

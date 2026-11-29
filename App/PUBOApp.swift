@@ -65,7 +65,8 @@ struct PUBOApp: App {
                     if phase == .background { RefreshDiagnostics.shared.record(.sceneBackground) }
                     if phase == .active { RefreshDiagnostics.shared.record(.sceneActive) }
                     #endif
-                    if phase == .active { session.resumeStream(); Task { await session.nativePush.resume() } } else { session.stream.stop(); session.admin.clear(); session.security.clear() } }
+                    if phase == .active { session.resumeStream(); Task { await session.nativePush.resume() } }
+                    else if phase == .background { session.stream.stop(); session.admin.clear(); session.security.clear() } }
         }
     }
 }

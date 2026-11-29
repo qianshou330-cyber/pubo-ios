@@ -107,8 +107,17 @@ struct ChatMessageActions: View {
         feedback = nil
         do {
             let value = try await fetch()
-            if let draft, draft.uncertain && value["revision"].int > draft.revision && value.text == draft.text.trimmingCharacters(in: .whitespacesAndNewlines) { self.draft = nil; saveDraft(); error = nil; feedback = "已核对，编辑已生效。" }
-            else { error = nil }
+            if let draft, draft.uncertain {
+                let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if value["revision"].int > draft.revision && value.text == trimmed {
+                    self.draft = nil; saveDraft(); error = nil; feedback = "已核对，编辑已生效。"
+                } else {
+                    self.draft?.uncertain = false; saveDraft(); error = nil
+                    feedback = value["revision"].int == draft.revision
+                        ? "已核对，上次编辑未生效，可继续编辑或重新保存。"
+                        : "已核对，服务器消息已被更新，请核对后选择继续编辑。"
+                }
+            } else { error = nil }
         } catch { self.error = error.localizedDescription }
     }
     private func edit() async {

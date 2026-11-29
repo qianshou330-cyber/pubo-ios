@@ -33,8 +33,9 @@ import PUBOCore
     private var web = WebAuthorization()
     let session: AppSession
     let addingAccount: Bool
-    init(registration: Bool, session: AppSession, addingAccount: Bool) {
-        page = registration ? .rules : .username; self.session = session; self.addingAccount = addingAccount
+    let onAuthenticated: (@MainActor () -> Void)?
+    init(registration: Bool, session: AppSession, addingAccount: Bool, onAuthenticated: (@MainActor () -> Void)? = nil) {
+        page = registration ? .rules : .username; self.session = session; self.addingAccount = addingAccount; self.onAuthenticated = onAuthenticated
     }
     var needsCaptcha: Bool { ["enableHcaptcha", "enableRecaptcha", "enableMcaptcha", "enableTurnstile", "enableTestcaptcha"].contains { session.meta[$0].bool } }
     var emailRequired: Bool { session.meta["emailRequiredForSignup"].bool }
@@ -136,13 +137,14 @@ import PUBOCore
     }
     func authorize() { run { [self] id in try await webLogin(id) } }
     private func webLogin(_ id: UUID) async throws {
-        let token = try await web.login(api: session.api)
+        let token = try await web.login(api: session.api, ephemeral: addingAccount)
         guard current(id) else { return }; try await install(token, id)
     }
     private func install(_ token: String, _ id: UUID) async throws {
         guard current(id) else { return }
         try await session.install(token: token, allowSwitch: addingAccount)
         guard current(id) else { return }; clearSecrets()
+        onAuthenticated?()
     }
     func requestCode(reset: Bool = false) {
         guard AuthenticationInput.validPhone(phone), cooldownUntil <= Date() else { return }
