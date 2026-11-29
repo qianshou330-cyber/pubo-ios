@@ -1,5 +1,24 @@
 # 修复日志
 
+## 2026-11-28 / C122 候选（全新安装与卸载重装自动清理 iOS Keychain 残留账号凭据，同时完整保留老版本原地覆盖升级登录态）
+
+- **问题、复现与实测证据**：
+  - 用户反馈覆盖安装新包后默认处于登录态并询问原因；经全仓排查（`AppSession.swift`、`KeychainStore.swift`、`PUBOApp.swift`、`package-device.py`）及 C121 正式包独立拆包证实：Release IPA 本身 **0 内置默认账号、0 测试桩**；未卸载直接覆盖安装保留登录态属 iOS 正常升级体验，但同时暴露出一项真实 iOS 钥匙串残留缺陷——`KeychainStore` 将当前账号与多账号 `AccountVault` 存入系统 Keychain（`service = "com.bolubo.native.session"`，account 为 `"vault"` 及旧 `"active"`），而 iOS 卸载 App 仅清空沙盒（`UserDefaults`、`Application Support`）不清空 Keychain，导致**即便用户先卸载再重装同签名包**，新安装仍会直接读回旧 Token 自动登录并残留「选择已保存的 PUBO 账号」列表。
+  - 经与用户逐项确认设计边界：① 保留「未卸载覆盖升级维持原登录与本地草稿」；② 当检测到「首次安装 / 卸载重装」时彻底清空全部钥匙串凭据（含主账号与多账号 `savedAccounts`），进入干净未登录页。
+- **修改内容（零降门禁）**：
+  1. `Sources/PUBOCore/InstallSessionPolicy.swift`（新增）：纯核心策略模块（`markerKey = "pubo.installSessionMarkerV1"`），根据 `(hasInstallMarker, hasLegacySandboxData)` 精确区分 `.keepExisting`（已标记安装）、`.markLegacyUpgrade`（老版本 `<=C121` 原地覆盖升级）与 `.clearStaleKeychain`（全新安装或卸载重装）。
+  2. `App/Infrastructure/KeychainStore.swift`：新增 `clearAll()`，彻底删除 `com.bolubo.native.session` 下 `"vault"` 与旧 `"active"` 条目（仅 `errSecSuccess` / `errSecItemNotFound` 视为成功）。
+  3. `App/Infrastructure/AppSession.swift`：
+     - 在 `init()` 中、严格先于 `ProtectedStore()` 与 `GIFStickerVault()` 创建沙盒目录之前（仅非 `testMode` 路径），只读探测 `UserDefaults` 安装标记、旧推送键及 `Application Support/PUBO` / `PUBO-GIF` 目录（`create: false`，兼容离线老版本覆盖升级不被误踢）；
+     - 判定 `.clearStaleKeychain` 时调用 `KeychainStore.clearAll()`，成功后才写入 `pubo.installSessionMarkerV1 = true`；若因锁屏未解锁等原因清理失败则实行失败闭锁（`keychainResetBlocked = true`），阻断 `start()` 读取旧凭据与 `reloadAccounts()` 展示旧账号，并在用户后续手动登录 `install(token:)` 保存新凭据前先补清旧库。
+  4. `Tests/PUBOCoreTests/InstallSessionPolicyTests.swift`（新增）：4 项 Swift 单元测试覆盖全部状态组合与稳定键名。
+  5. `scripts/test_install_keychain_reset_contract.py`（新增）：3 项静态合约测试守护 `KeychainStore.clearAll()`、`InstallSessionPolicy.evaluate` 严格先于沙盒目录创建、`create: false`、失败闭锁以及 `PrivacyInfo.xcprivacy` 的 `CA92.1` 声明。
+- **涉及文件**：`Sources/PUBOCore/InstallSessionPolicy.swift`、`App/Infrastructure/KeychainStore.swift`、`App/Infrastructure/AppSession.swift`、`Tests/PUBOCoreTests/InstallSessionPolicyTests.swift`、`scripts/test_install_keychain_reset_contract.py`、`docs/FIX_LOG.md`。
+- **本地验证（推送前）**：
+  - **通过**：`PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'` **310/310**、`node --test scripts/isolated/test-room-message-proof.mjs` **2/2**、`git diff --check` 0 问题。
+  - **失败**：无。
+  - **未运行/受阻**：本地无 Xcode/iOS 模拟器，Swift 单元测试（含新增 `InstallSessionPolicyTests` 4 项，预计 **237/237**）、34/34 CI 与全新 C122 正式未签名 IPA 独立拆包待推送后由 `four-tabs.yml` 验证。
+
 ## 2026-11-28 / C121 候选（基于 C120 实屏目视核查，修复键盘展开态发消息后 `scrollPosition` 重复赋值 `"bottom"` 导致未自动滚到最新气泡的问题）
 
 - **问题、复现与实测证据**：

@@ -24,6 +24,12 @@ enum KeychainStore {
     static func load() throws -> LoginSecret? { try vault().active }
     static func save(_ value: LoginSecret) throws { var saved = try vault(); saved.install(value); try write(saved) }
     static func remove(_ id: String) throws { var saved = try vault(); saved.remove(id); try write(saved) }
+    static func clearAll() throws {
+        for account in ["vault", "active"] {
+            let status = SecItemDelete(query(account) as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainError() }
+        }
+    }
     private static func write(_ vault: AccountVault) throws {
         let attributes: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(vault), kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
         let query = query("vault"); let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)

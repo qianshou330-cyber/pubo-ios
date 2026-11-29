@@ -85,12 +85,27 @@ final class AppSession {
     private var notificationFixtureSubscription: AnyCancellable?
     #endif
     private var started = false
+    private var keychainResetBlocked = false
     let store: ProtectedStore?
     let gifStickers: GIFStickerVault?
     let stream = StreamClient()
     let nativePush = NativePushController.shared
     let admin = AdminAuthorization()
     let security = AdminAuthorization(requiresManager: false)
+
+    private static func detectLegacySandboxData(defaults: UserDefaults) -> Bool {
+        if defaults.string(forKey: "pubo.nativePushInstallationID") != nil ||
+           defaults.object(forKey: "pubo.nativePushOperationRevision") != nil ||
+           defaults.dictionaryRepresentation().keys.contains(where: { $0.hasPrefix("pubo.nativePushEnabled.") }) {
+            return true
+        }
+        guard let appSupport = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false) else {
+            return false
+        }
+        let puboDir = appSupport.appendingPathComponent("PUBO", isDirectory: true)
+        let gifDir = appSupport.appendingPathComponent("PUBO-GIF", isDirectory: true)
+        return FileManager.default.fileExists(atPath: puboDir.path) || FileManager.default.fileExists(atPath: gifDir.path)
+    }
 
     init() {
         #if DEBUG
@@ -107,6 +122,25 @@ final class AppSession {
         testing = false
         isolated = false
         #endif
+        if !testing && !isolated {
+            let defaults = UserDefaults.standard
+            let hasInstallMarker = defaults.bool(forKey: InstallSessionPolicy.markerKey)
+            let hasLegacySandboxData = !hasInstallMarker && Self.detectLegacySandboxData(defaults: defaults)
+            switch InstallSessionPolicy.evaluate(hasInstallMarker: hasInstallMarker, hasLegacySandboxData: hasLegacySandboxData) {
+            case .keepExisting:
+                break
+            case .markLegacyUpgrade:
+                defaults.set(true, forKey: InstallSessionPolicy.markerKey)
+            case .clearStaleKeychain:
+                do {
+                    try KeychainStore.clearAll()
+                    defaults.set(true, forKey: InstallSessionPolicy.markerKey)
+                } catch {
+                    // Fail closed: never fall back to loading stale Keychain credentials when clearing fails.
+                    keychainResetBlocked = true
+                }
+            }
+        }
         #if DEBUG
         api = isolated ? APIClient(transport: IsolatedTransport()) : (testing ? APIClient(transport: FixtureTransport()) : APIClient())
         #else
@@ -210,7 +244,7 @@ final class AppSession {
                     try await install(token: "synthetic-session")
                     if ProcessInfo.processInfo.arguments.contains("--multi-account-preview") { try await install(token: "synthetic-second", allowSwitch: true); try await install(token: "synthetic-session", allowSwitch: true) }
                 }
-            } else if let secret = try KeychainStore.load() {
+            } else if !keychainResetBlocked, let secret = try KeychainStore.load() {
                 try await install(token: secret.token, expectedID: secret.userID)
             }
         } catch { self.error = error.localizedDescription }
@@ -279,7 +313,14 @@ final class AppSession {
         guard expectedID == nil || expectedID == account.id else { throw APIError(code: "AUTH_ACCOUNT_MISMATCH", message: "登录信息不属于所选账号。") }
         guard allowSwitch || user == nil || user?.id == account.id else { throw APIError(code: "AUTH_ACCOUNT_MISMATCH", message: "请授权当前账号；添加其他账号请从多账号管理进入。原有草稿已保留。") }
         let secret = LoginSecret(token: token, userID: account.id, username: account["username"].string, displayName: account.displayName)
-        if !testMode { try KeychainStore.save(secret) }
+        if !testMode {
+            if keychainResetBlocked {
+                try KeychainStore.clearAll()
+                UserDefaults.standard.set(true, forKey: InstallSessionPolicy.markerKey)
+                keychainResetBlocked = false
+            }
+            try KeychainStore.save(secret)
+        }
         if user?.id != account.id {
             store?.cancelPendingSnapshots()
             generation = UUID(); stream.stop(); admin.clear(); security.clear()
@@ -353,7 +394,10 @@ final class AppSession {
         case .me: mePath = NavigationPath([route])
         }
     }
-    func reloadAccounts() { if !testMode { do { savedAccounts = try KeychainStore.vault().accounts } catch { self.error = error.localizedDescription } } }
+    func reloadAccounts() {
+        guard !testMode, !keychainResetBlocked else { return }
+        do { savedAccounts = try KeychainStore.vault().accounts } catch { self.error = error.localizedDescription }
+    }
     func switchAccount(_ id: String) async throws {
         guard let secret = savedAccounts.first(where: { $0.userID == id }) else { throw APIError.invalidResponse }
         try await install(token: secret.token, allowSwitch: true, expectedID: id)
