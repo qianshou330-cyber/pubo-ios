@@ -19,6 +19,24 @@
   - **失败**：无。
   - **未运行/受阻**：本地无 Xcode/iOS 模拟器，Swift 单元测试（含新增 `InstallSessionPolicyTests` 4 项，预计 **237/237**）、34/34 CI 与全新 C122 正式未签名 IPA 独立拆包待推送后由 `four-tabs.yml` 验证。
 
+### C122 精确提交终态
+
+精确 [C122 `ddf897c7`](https://github.com/qianshou330-cyber/pubo-ios/commit/ddf897c7a4dd4b7b38dab87cd9eeb681c54403c0) 的 [CI 46224267861 第 1 次](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46224267861/attempts/1) 于 `2026-11-29 04:19:10Z` 启动、`05:40:06Z` 结束（总墙钟 **80 分 56 秒**，含正式 `package`），整轮结论 **`success`（34 通过、0 失败、0 取消、3 跳过**——全套 9/9 必选门禁、26/26 Apple Silicon 模拟器分片、严格 OCR 189 语料、四栏导航 89/89 实屏证据与正式 `package` 100% 一次全绿通过）。
+
+- **全量日志扫描（34/34 已执行作业）**：**0 份 `Complete Issue Description.txt`**、**0 处 `_UIReparentingView` 运行时警告**、**0 次 `Modifying state during view update`**、**0 次 `[PRETEST-RECOVERY]` / `Code=18` 握手死亡**、**0 次 `simctl list` 超时**。
+- **通过项（34/34）**：
+  - `checks`（`141225667354`）：Swift **237/237**（含新增 `InstallSessionPolicyTests` **4/4**）、Python **310/310**（含新增 `test_install_keychain_reset_contract.py` **3/3**）、Node **2/2**；
+  - `build-sim-tests`（`141226057571`）、`ocr-validation`（`141226057556`）、`h5-chat-reference`（`141226057565`）、`diagnostic-timeline-capture-host`、`candidate-package`（`141226057566`）；
+  - `chat-presentation` 4/4、`chat-alignment` 4/4、`navigation` 4/4 + `navigation-evidence`（`141235921711`，双机各 **89 张 PNG `PASS`**）、`legacy-regression` 2/2、`video-poster` 2/2、`messages-redesign` 2/2、`diagnostic-private-back` 2/2、`diagnostic-room-back` 2/2、`diagnostic-world-scroll` 4/4 与正式 **`package`**（[141242206099](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46224267861/job/141242206099)）。
+- **失败项**：**无（0 项）**。
+- **跳过项（3/37）**：仅 3 项手动 `workflow_dispatch` 可选诊断。
+- **C122 正式未签名 IPA 独立拆包核验**：
+  - 产物：[four-tabs-iphone-unsigned-ddf897c7a4dd4b7b38dab87cd9eeb681c54403c0（ID `15296893538`）](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46224267861/artifacts/15296893538)，到期 `2026-12-13T05:39:59Z`；
+  - 文件：`PUBO-0.10.0-148-iphoneos-arm64-unsigned.ipa`，大小 **`5,871,987` B**，SHA-256 **`bfa59b05c3df849323656ce6f18bdd176dc32f609942b3cc847e90678b9c7f78`**；
+  - `source-sha.txt == ddf897c7a4dd4b7b38dab87cd9eeb681c54403c0`，`device-package.json` 为 `status: PASS`、`codesign: UNSIGNED`、`exportComplianceExempt: true`、`releaseHygiene: PASS`、`loginBackground: STATIC_NO_VIDEO_OR_POSTER`；
+  - 独立拆包核实 `Payload/PUBO.app/` 仅含 13 项纯生产文件（0 测试素材、0 `_CodeSignature`），`Info.plist` 确认 `ITSAppUsesNonExemptEncryption = False`、`PUBOAPNSEnvironment = production`、`MinimumOSVersion = 17.0`，Release Mach-O（`25,713,672` B）中 `FixtureTransport` / `--ui-testing` / `systemUptime` / `misskey-hub.net` 均 **0 处**，且实证包含 `pubo.installSessionMarkerV1`（1 处）、`InstallSessionPolicy`（43 处）、`KeyboardControl`（3 处）、`emojiURLString`（1 处）、`chat-show-sender-name`（1 处）、`bottomScrollToken`（2 处）、`ChatForwardSheet`（262 处）与 `MyQRCodeView`（100 处）。
+- **未验证项**：物理 iPhone 实机装机后的真机三场景核验（① 卸载旧 PUBO 后重装 C122 应干净停在未登录页且无旧多账号残留；② 不卸载从 C121 原地覆盖升级 C122 应保留原账号与草稿；③ C122 登录后杀进程重启保持登录）及其他真机清单（见 `docs/RELEASE_PREFLIGHT.md`）。
+
 ## 2026-11-28 / C121 候选（基于 C120 实屏目视核查，修复键盘展开态发消息后 `scrollPosition` 重复赋值 `"bottom"` 导致未自动滚到最新气泡的问题）
 
 - **问题、复现与实测证据**：
