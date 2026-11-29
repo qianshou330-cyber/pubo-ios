@@ -40,6 +40,13 @@ public enum ComposePrivacy {
                          recipientIDs: chosen == "specified" ? recipients : [])
     }
 
+    public static func draftKey(replyID: String?, quoteID: String?, channelID: String?) -> String {
+        if let replyID, !replyID.isEmpty { return "compose-reply-" + replyID }
+        if let quoteID, !quoteID.isEmpty { return "compose-quote-" + quoteID }
+        if let channelID, !channelID.isEmpty { return "compose-channel-" + channelID }
+        return "compose-new"
+    }
+
     private static func unique(_ values: [String]) -> [String] {
         var seen = Set<String>()
         return values.filter { !$0.isEmpty && seen.insert($0).inserted }

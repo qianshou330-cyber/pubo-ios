@@ -37,7 +37,7 @@ class C102NonChatSourceContracts(unittest.TestCase):
         self.assertIn('(!fromRetry || !busy)', search)
 
         guest = (ROOT / 'App/Features/GuestFeed.swift').read_text()
-        self.assertIn('if !busy, let error { ErrorBanner(message: error) { Task { await load(reset: true) } } }', guest)
+        self.assertIn('if !busy, let error { ErrorBanner(message: error) { Task { await load(reset: feed.notes.isEmpty) } } }', guest)
 
     def test_remaining_non_chat_non_toolbar_menus_keep_compositing_boundary(self):
         notifications = (ROOT / 'App/Features/NotificationsView.swift').read_text()

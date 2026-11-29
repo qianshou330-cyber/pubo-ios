@@ -1,5 +1,77 @@
 # 修复日志
 
+## 2026-11-29 / C124 候选（全仓深度 BUG 自查 Wave 2：落地 18 项世界圈/发帖/富文本/公共媒体/通知/集合/通讯录/聊天路由 P1 修复，并经一手源码核实保留 #D-10 天线移除帖功能）
+
+- **代码版本**：`C124 候选（待提交）`，基于工作分支 `ui-four-tabs-148-20261112` 当前 `HEAD` `c119033a9f6e0763064f2fe90af86b355b683e92`（代码基线 C123 `bca7b520` / CI `46235816188` 34/34 全绿）。
+- **问题、复现与实测证据及确认原因**：
+  - 按已批准全仓深度 BUG 自查计划推进 Wave 2（原计划 19 项经逐文件复核确认并落地 **18 项**，细分覆盖 2.1 发帖与联想词 `#C-02`..`#C-08`、2.2 世界圈/富文本/公共媒体与游客流 `#C-09`..`#C-16`/`#C-18`/`#D-13`/`#C-17b`、2.3 通知/集合/通讯录/聊天路由 `#D-06`..`#D-09`/`#D-11`/`#D-12`/`#D-14`/`#B-10`），同时经三处一手源码核实保留 `#D-10`：
+    1. **2.1 发帖与联想词（`#C-02`..`#C-08`，7 项 P1）**：
+       - **`#C-02`**：`ComposeView.send()` 原仅判断 `!draft.text.isEmpty` 即写入 `body["text"]`，导致纯空格配图/投票/引用发送空串或纯空白 `"text"` 触发服务端 400；
+       - **`#C-03`**：`ComposeSuggestions` 原用 `split(whereSeparator: \.isWhitespace).last` 跳过尾随空格导致输入空格后仍错误替换前词，且未同步推进 `$textSelection`（UTF-16 偏移）、未在替换前同步输入法未上屏文本、未过滤空 `username`/`host`/空标签；
+       - **`#C-04`**：关闭按钮在空草稿且本机存储异常时仍可能受阻，且非空草稿保存失败后缺少放弃关闭确认路径，用户可能被困死在发帖页；
+       - **`#C-05`**：指定可见用户「移除」、定时发布 `DatePicker("发布时间")` 与「取消定时」缺少 `.disabled(!editable)`，`confirmRetry` 恢复按钮缺少 `busy` 守卫（可在 `send()` 在途抹除 `"sending"` 崩溃恢复标记），且嵌入式发帖成功后未按顺序复位 `textSelection`、`error = nil` 并重新 `applyPrivacy(seedReplyRecipients: true)`；
+       - **`#C-06`**：`.onChange(of: selected)` 未忽略空数组、未同步清空 `selected` 与串行取消/等待前序 `uploadTask`，`loadTransferable == nil` 未显式报错（`MEDIA_UNREADABLE`），`CancellationError`/`URLError.cancelled` 误写 `draft.lastFailure`，`upload`/`uploadCapture` 缺少 `!file.id.isEmpty`、16 附件上限与去重校验；
+       - **`#C-07`**：回复与引用共用相近草稿键，切换回复/引用/频道/新帖场景易互相覆盖；
+       - **`#C-08`**：发帖、收起键盘、关闭与插入快捷符号前未严格遵循「先 `KeyboardControl.flushActiveTextView(matching: "compose.text")`、后 `editingText = false` 与 `KeyboardControl.dismiss()`」顺序（C123 `#B-01` 要求 flush 时 `UITextView` 仍为 `isFirstResponder`）。
+    2. **2.2 世界圈、富文本、公共媒体与游客流（`#C-09`..`#C-16`、`#C-18`、`#D-13`、`#C-17b` + 基准 SHA-1 同步）**：
+       - **`#C-09`**：24 小时本地缓存首屏之后首次实网返回（`!older && cached`）原与旧缓存合并，导致被删帖幽灵残留与 `olderCursor` 永久断层，且 `reconnect()` 未避开仍处于缓存态的 `priorNewest`；
+       - **`#C-10`**：`TimelineView.reconnect()` 补取成功后未清理非翻页错误（`if !failedOlderRequest { self.error = nil }`），导致底部自动无限滚动继续被旧错误阻断；
+       - **`#C-11`**：`updateOffset` / `updateAnchor` 误写 `"timeline-panels"`（实际发帖框 ID 为 `"timeline-composer"`），导致开启顶部固定发帖框时 `atTop` 判断失准；
+       - **`#C-12`**：`NoteCard.renote()` 缺 `guard !busy`、未经 `ComposePrivacy.resolve` 约束 `visibility`/`localOnly`/`visibleUserIds`，且转发/收藏/置顶/屏蔽成功提示复用红字 `error`；
+       - **`#C-13`**：Misskey 本地自定义表情同时存在 `:name:` 与 `:name@.:` 两种写法，远程表情为 `:name@host:`，`NoteStreamEvent`、`NoteCard`、`NoteReactionStrip`、`ReactionImage`、`NoteText` 原缺乏统一归一化与远程域隔离；
+       - **`#C-14`**：`NoteDetailView.load()` 未过滤 `CancellationError`、未校验 `loaded.id == noteID`、未向 `NoteCard` 传递 `onReplySent` 回调且在 `busy` 期间丢失并发刷新请求；
+       - **`#C-15`**：`InlineEmojiStore` 任务随视图取消误伤同页其他卡片，且满容直接 `images.removeAll()` 造成整页表情闪烁重载；
+       - **`#C-16`**：`PublicImageDecoder.data` 逐字节 `for try await byte` 吞吐极低且每次新建 `URLSession`；`PublicAttachmentPreview.load()` 重试前未清空 `error = nil` 且关闭预览时提前删除正在写入相册的视频临时文件；
+       - **`#C-18` & `#D-13`**：`NativeLinks` 原正则方案既漏掉跨站连字符/点号用户名、吞掉 URL 尾随中文/标点或远程域尾句号、切碎 URL/行内代码中的 `:word:`，又存在正则回溯与 `O(N^2)` 裁剪风险；`RichNoteText` 未限制链接仅 `.invokeDefaultAction` 触发，且在已有文本选区时点击会直接触发卡片跳转（而 `onTap == nil` 场景不得劫持系统选区菜单）；
+       - **`#C-17b`**：`GuestFeed` 缺少 `loadedContext` 与 `.onDisappear` 复位 `busy = false`，返回页面时清空翻页，重试无条件 `reset: true` 丢弃已加载页，且翻页游标误取过滤后的 `feed.olderCursor` 而非原始返回末项 ID。
+    3. **2.3 通知、集合、通讯录与聊天路由（`#D-06`..`#D-09`、`#D-11`、`#D-12`、`#D-14`、`#B-10`）**：
+       - **`#D-06`**：`NotificationsView` 日期筛选开关初始化用原始 `Date()` 而非当天 `startOfDay`，`NotificationTab.parameters` 传 `untilDate` 时直接发当日 00:00:00 而非当日末（`nextStartOfDay - 1ms`），配合 Misskey `QueryService` `< untilId` 会漏掉当天全部帖子；
+       - **`#D-07` & `#D-08`**：`NotificationsView.markRead()` 成功后未立即同步调用 `session.recordNotificationsRead()`（服务端 `readAllNotification` 异步落库易导致未读红点回闪）；内联接受/拒绝关注申请缺少 `session.generation` 守卫与 `CancellationError` 过滤，且未刷新未读与关注申请徽标；
+       - **`#D-09`**：`NotificationPreferencesView` 对 `emailNotificationTypes` 采用有序数组比较导致同集合不同序误报冲突/核验失败，且 `NotificationPreferencesView` 与 `OlderNotesPrivacyView` 保存成功后均未按服务端确认结果回基本地草稿再更新 `original`、未调用 `session.refreshUser()`；
+       - **`#D-11`**：`CollectionMembersView` 行内 `NavigationLink` 缺 `.buttonStyle(.plain)`、回复开关按钮缺 `.buttonStyle(.borderless)` 与 `.disabled(busy)`，滑动删除缺 `.disabled(busy)`；
+       - **`#D-12`**：`CollectionEditor` 与 `ContactsView` 在创建请求遭遇服务端明确 4xx 拒绝（`apiError.code != "OUTCOME_UNKNOWN"`）时未解除持久化 `pending` 锁导致表单永久锁定；`ContactsView` 重命名入口在新建 `uncertain` 态下被静默拦截，且重命名失败误触发新建锁；
+       - **`#D-14`**：`RoutedChatView` 重返界面时 `.task(id:)` 每次无条件置 `peer = nil`，导致从推送进入私信后点头像查看资料再返回即销毁重建 `ChatView`；
+       - **`#B-10`**：`ChatView.load()` 在 `await` 之后才清 `needsFullState` / 消费 `session.changedChatIDs`，并发流事件在 `chat/messages/state` 请求在途到达时易被覆盖丢失，或失败后漏回填。
+  - **一手源码核实结论——明确保留 `#D-10`（`App/Features/CollectionsView.swift:114` 天线移除帖功能）**：
+    - 原计划假设「后端无 `antennas/remove-note` 接口」经三处一手源码交叉核实为**错误前提**，`POST /api/antennas/remove-note`（参数 `{ antennaId, noteId }`，权限 `write:account`）真实存在并在线上 H5 正常调用：
+      1. `qianshou330-cyber/misskey@pubo-source-handoff-20261118`：`packages/backend/src/server/api/endpoints/antennas/remove-note.ts`（`requireCredential = true`、`kind = 'write:account'`、`paramDef` 为 `{ antennaId, noteId }`，校验归属后调用 ``fanoutTimelineService.remove(`antennaTimeline:${antenna.id}`, ps.noteId)``）；
+      2. 本仓隔离后端覆盖清单 `scripts/isolated/backend-overlay.json`（`packages/backend/src/server/api/endpoint-list.ts` 显式导出 `export * as 'antennas/remove-note' from './endpoints/antennas/remove-note.js';`）；
+      3. PUBO H5 前端 `packages/frontend/src/utility/get-note-menu.ts:275`（`antennas/remove-note`）。
+    - 因此本轮**有意保持 `App/Features/CollectionsView.swift` 零改动**（完整保留第 114 行 `kind == .clip || kind == .antenna` 移除按钮与第 149-153 行 `removeNote`），并在 `scripts/test_c124_wave2_audit_contracts.py` 中固化保留合约，避免误删有效 H5 对齐能力。
+- **修改内容（零降测试/OCR 门禁）**：
+  1. **2.1 发帖与联想词（M1，6 份 Swift 文件）**：
+     - `Sources/PUBOCore/ComposePrivacy.swift` & `Sources/PUBOCore/SocialParity.swift`：新增 `ComposePrivacy.draftKey(replyID:quoteID:channelID:)`（输出 `compose-reply-` / `compose-quote-` / `compose-channel-` / `compose-new`）以及 `TextInsertion.trailingSuggestionToken(in:)`（`omittingEmptySubsequences: false`）与 `TextInsertion.applyTrailingSuggestion(_:to:selection:)`（按 `(text as NSString).length` 推进 UTF-16 `NSRange`）；
+     - `App/Features/ComposeExtras.swift` & `App/Features/ComposeView.swift`：落地 `#C-02`（`trimmedText` 先裁剪再赋值 `body["text"]`）、`#C-03`（`ComposeSuggestions` 接入 `$textSelection`、替换前先 flush、空字段过滤与保序去重）、`#C-04`（`isEmptyDraft`、`closeComposer()` 与「放弃更改并关闭」毁灭性弹窗）、`#C-05`（可见用户移除/发布时间/取消定时 `.disabled(!editable)`、`confirmRetry` 双重 `busy` 守卫、发帖后按序复位 `textSelection`/`error`/`applyPrivacy(seedReplyRecipients: true)`）、`#C-06`（`.onChange(of: selected)` 空守卫 + 同步 `selected = []` + 串行 `previous?.cancel()`/`await previous.value`，`CameraCapture` 同等串行化，`MEDIA_UNREADABLE`、`CancellationError`/`URLError.cancelled` 静默处理、16 附件上限与 `!file.id.isEmpty` + 去重）、`#C-07`（接入 `ComposePrivacy.draftKey`）、`#C-08`（`flushComposerText()` 严格先于 `editingText = false` 与 `KeyboardControl.dismiss()`）；
+     - `Tests/PUBOCoreTests/ComposePrivacyTests.swift`（+1）& `Tests/PUBOCoreTests/SocialParityTests.swift`（+1）：新增草稿键与 UTF-16 联想词单元测试。
+  2. **2.2 世界圈、富文本、公共媒体与游客流（M2，11 份 Swift + 3 份 Python 文件）**：
+     - `Sources/PUBOCore/TimelineState.swift` & `App/Features/TimelineView.swift`：落地 `#C-09`（`TimelineState.page(..., replacing: Bool = false)` 重置旧缓存与 `olderCursor` 同时保留 `deleted` 集；`TimelineView.load()` 计算 `replacingCache = !older && cached` 并收缩 `visibleIDs`；`reconnect()` 加 `if !cached, let priorNewest`）、`#C-10`（`if !failedOlderRequest { self.error = nil }`）、`#C-11`（`"timeline-panels"` → `"timeline-composer"`）、`#C-12`（`NoteCard.renote()` 补 `guard !busy` 与 `ComposePrivacy.resolve`，`feedback` 与红字 `error` 分离并保留 `"已转发"`/`"已收藏"` 等文案）、`#C-14`（`NoteDetailView` 校验 `loaded.id == noteID`、过滤 `CancellationError`、透传 `onReplySent` 并以 `needsRefresh` 合并在途刷新）；
+     - `Sources/PUBOCore/NativeLinks.swift`、`App/Components/TimelineRows.swift`、`App/Components/CommonViews.swift`、`App/Components/RichNoteText.swift`、`App/Components/TimelineMedia.swift` & `App/Components/AttachmentPreview.swift`：落地 `#C-13`（在 `NativeLinks.swift` 新增 `CustomEmoji` 统一解析/归一化/远程隔离并接入 `NoteStreamEvent`、`NoteCard`、`NoteReactionStrip`、`ReactionImage`、`NoteText`，保持 `Package.swift` 不动且保留 `CommonViews.swift` 字面 `session.emojiURLString(named: name)`）、`#C-15`（`InlineEmojiStore` 按 key 归属任务 + 渐进 LRU 淘汰替代 `images.removeAll()`）、`#C-16`（共享 ephemeral `URLSession` 分块代理 `PublicMediaDownloader` 替代 `for try await byte`、`TempAttachmentRetention` 延迟清理保存相册中的临时视频、`PublicAttachmentPreview.load()` 入口重置 `error = nil`）、`#C-18` & `#D-13`（以零正则、严格线性 `O(N)` 纯 Swift `[Unicode.Scalar]` `MarkdownSpanScanner` 全面替代正则解析；`RichNoteText` 仅允许 `.invokeDefaultAction` 跳转，且以 `onTap != nil` 门控 `hadSelectionOnTouch` 既消除卡片误跳又不劫持聊天/详情页编辑菜单）；
+     - `App/Features/GuestFeed.swift`：落地 `#C-17b`（`loadedContext`、`.onDisappear` 复位 `busy = false`、智能重试 `load(reset: feed.notes.isEmpty)` 与原始返回末项 `olderCursor`）；
+     - **基准与既有合约零降门禁同步**：`scripts/timeline-capture-bench/run.py` 仅重算 `App/Features/TimelineView.swift`（`6cee7c168ba4272880f5338b6edec1cdf849622d`）与 `Sources/PUBOCore/TimelineState.swift`（`67ecd08f442428307d56c1491c5152f449ad778e`）的 Git blob SHA-1（`Package.swift` `bf7a9c5937c5e3b57bc1729aa53d86b13ed5cf22` 与 `JSONValue.swift` `3db70244d9f404407066d01333163870f2489559` 零变动；`TimelineView.swift` 原样保留 `TimelinePresentation.capturedIDs(feed.notes.filter { visibleIDs.contains($0.id) })` 且不引入 `experimentalCapturedIDs`）；`scripts/test_visibility_capture_integration.py` 仅追加 12 组经审计的 C124 逆向还原对（`c124_pairs`），保持全文件基线 SHA-1 `3255655f356a6da11e8b3202a8a5df398d8f97fa` 零变更；`scripts/test_c102_nonchat_contracts.py:40` 同步 `GuestFeed` 重试调用表达式并保留 `if !busy, let error` 门槛；
+     - `Tests/PUBOCoreTests/NativeLinksTests.swift`（+12）& `Tests/PUBOCoreTests/TimelineStateTests.swift`（+2）：纯增量补充跨站用户名/端口、中文邻接 URL、平衡括号、多反引号、线性压测、`CustomEmoji`、缓存替换与流事件归一化单测。
+  3. **2.3 通知、集合、通讯录与聊天路由（M3，8 份 Swift 文件）**：
+     - `Sources/PUBOCore/NotificationFeed.swift`、`App/Features/NotificationsView.swift` & `App/Features/NotificationPreferencesView.swift`：落地 `#D-06`（`Calendar.current.startOfDay(for: Date())` 与默认 `calendar: Calendar = .current` 的 `startOfDay` / `nextStart - 1ms` 跨夏令时全天边界）、`#D-07` & `#D-08`（`markRead()` 成功即调 `session.recordNotificationsRead()`；内联关注申请加 generation 守卫与未读/关注申请双徽标刷新）、`#D-09`（`emailNotificationTypes` 冲突与确认全改无序 `Set` 比较，先以确认载荷回基本地草稿再更新 `original`，并在两处均调用 `session.refreshUser()`）；
+     - `App/Features/CollectionEditor.swift` & `App/Features/ContactsView.swift`：落地 `#D-11`（`CollectionMembersView` 补 `.buttonStyle(.plain)`、`.buttonStyle(.borderless)` 与 `.disabled(busy)`）与 `#D-12`（明确 4xx `apiError.code != "OUTCOME_UNKNOWN"` 解除持久化锁；`ContactsView` 允许在新建 `uncertain` 下重命名并隔离重命名错误）；
+     - `App/Components/AppRouteDestination.swift` & `App/Features/ChatView.swift`：落地 `#D-14`（`RoutedChatView` 记录 `loadedGeneration`，同 `userID` 同 generation 返回不重置 `peer`）与 `#B-10`（`ChatView.load()` 在 `await session.call("chat/messages/state", ...)` 前先清 `needsFullState = false` 并消费 `session.changedChatIDs.subtract(consumed)`，`defer` 保留 `loadOwnership.finish(request);` 前缀并按 generation 回填未完成集合与以 `!failed` 门控补拉，保持 `guard epoch == syncEpoch, !Task.isCancelled else { return }` 精确计数为 2）；
+     - `Tests/PUBOCoreTests/NotificationFeedTests.swift`（+1）：更新 UTC 日期断言并新增 `Asia/Shanghai` 24h 与 `America/Los_Angeles` 23h/25h DST 跨日边界测试。
+  4. **统一静态合约与日志（M4，2 份文件）**：
+     - `scripts/test_c124_wave2_audit_contracts.py`（新增）：7 组静态合约测试全量守护 Wave 2.1/2.2/2.3 全部 18 项修复、关键先后顺序、`#D-10` 保留与 `run.py` 4 份 Git blob SHA-1 一致性；
+     - `docs/FIX_LOG.md`：记录本 C124 候选条目。
+- **涉及文件（共 30 份：25 份 Swift + 4 份 Python + 1 份 Markdown；`App/Features/CollectionsView.swift` 有意未改动）**：
+  - M1（6）：`Sources/PUBOCore/ComposePrivacy.swift`、`Sources/PUBOCore/SocialParity.swift`、`App/Features/ComposeExtras.swift`、`App/Features/ComposeView.swift`、`Tests/PUBOCoreTests/ComposePrivacyTests.swift`、`Tests/PUBOCoreTests/SocialParityTests.swift`；
+  - M2（14）：`Sources/PUBOCore/NativeLinks.swift`、`Sources/PUBOCore/TimelineState.swift`、`App/Features/TimelineView.swift`、`App/Components/TimelineRows.swift`、`App/Components/CommonViews.swift`、`App/Components/RichNoteText.swift`、`App/Components/TimelineMedia.swift`、`App/Components/AttachmentPreview.swift`、`App/Features/GuestFeed.swift`、`scripts/timeline-capture-bench/run.py`、`scripts/test_visibility_capture_integration.py`、`scripts/test_c102_nonchat_contracts.py`、`Tests/PUBOCoreTests/NativeLinksTests.swift`、`Tests/PUBOCoreTests/TimelineStateTests.swift`；
+  - M3（8）：`Sources/PUBOCore/NotificationFeed.swift`、`App/Features/NotificationsView.swift`、`App/Features/NotificationPreferencesView.swift`、`App/Features/CollectionEditor.swift`、`App/Features/ContactsView.swift`、`App/Components/AppRouteDestination.swift`、`App/Features/ChatView.swift`、`Tests/PUBOCoreTests/NotificationFeedTests.swift`；
+  - M4（2）：`scripts/test_c124_wave2_audit_contracts.py`（新增）、`docs/FIX_LOG.md`。
+- **验证命令与结果（本地推送前）**：
+  - **通过**：
+    - `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'`：**320/320 OK**（含新增 `scripts/test_c124_wave2_audit_contracts.py` **7/7 OK**）；
+    - `node --test scripts/isolated/test-room-message-proof.mjs`：**2/2 pass**（0 fail）；
+    - `git diff --check`：**0 问题**（全部纯 LF）；
+    - `git hash-object Package.swift Sources/PUBOCore/JSONValue.swift App/Features/TimelineView.swift Sources/PUBOCore/TimelineState.swift`：**4/4 与 `scripts/timeline-capture-bench/run.py` `SOURCES` 精确匹配**。
+  - **失败**：无（0 项）。
+  - **未运行/受阻**：本地 Linux 开发机无 Xcode / Swift 工具链 / iOS 模拟器；macOS `swift test`（`PUBOCoreTests`，含本轮新增 17 项单测）、GitHub Actions `PUBO four-tab candidate` 全套 34/34 CI、34 份作业日志 0 运行时警告扫描与全新 C124 正式未签名 IPA 独立拆包验真均待推送至 `ui-four-tabs-148-20261112` 后执行并补充实测结果。
+- **未解决事项与下一步**：完成推送前全仓 30 文件审计 → 核查远端分支 0 活动 CI 作业（避免触发 `cancel-in-progress`）→ 提交干净的 C124 改动与日志并推送至 `ui-four-tabs-148-20261112` → 监控 34/34 CI 全绿及全量日志 0 运行时警告扫描 → 下载并独立拆包验真 C124 正式未签名 IPA → 在本条目下追加 `### C124 精确提交终态` 并更新 `docs/AGENT_HANDOFF.md` 与 `docs/RELEASE_PREFLIGHT.md`。
+
 ## 2026-11-29 / C123 候选（全仓 5 模块深度 BUG 自查 Wave 1：清零 3 项 P0 崩溃/串发缺陷与 17 项高频核心 P1）
 
 - **问题、复现与实测证据**：

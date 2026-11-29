@@ -13,8 +13,8 @@ BASE = 'c1850dd33db9271977607f4ef0242ccda1bdc076'
 SOURCES = {
     'Package.swift': 'bf7a9c5937c5e3b57bc1729aa53d86b13ed5cf22',
     'Sources/PUBOCore/JSONValue.swift': '3db70244d9f404407066d01333163870f2489559',
-    'App/Features/TimelineView.swift': '384484c5f333541c89eae24c90a5a38c247a731b',
-    'Sources/PUBOCore/TimelineState.swift': '35897552813bb69d84bc0afed42f7b4e91c60d58',
+    'App/Features/TimelineView.swift': '6cee7c168ba4272880f5338b6edec1cdf849622d',
+    'Sources/PUBOCore/TimelineState.swift': '67ecd08f442428307d56c1491c5152f449ad778e',
 }
 
 def source_checks(root):

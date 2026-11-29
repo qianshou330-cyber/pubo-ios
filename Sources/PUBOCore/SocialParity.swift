@@ -11,6 +11,15 @@ public enum TextInsertion {
         text = (text as NSString).replacingCharacters(in: range, with: value)
         selection = NSRange(location: range.location + (value as NSString).length, length: 0)
     }
+    public static func trailingSuggestionToken(in text: String) -> String {
+        String(text.split(omittingEmptySubsequences: false, whereSeparator: { $0.isWhitespace }).last ?? "")
+    }
+    public static func applyTrailingSuggestion(_ suggestion: String, to text: inout String, selection: inout NSRange) {
+        let token = trailingSuggestionToken(in: text)
+        guard !token.isEmpty else { return }
+        text = String(text.dropLast(token.count)) + suggestion + " "
+        selection = NSRange(location: (text as NSString).length, length: 0)
+    }
 }
 
 public enum NoteContext {

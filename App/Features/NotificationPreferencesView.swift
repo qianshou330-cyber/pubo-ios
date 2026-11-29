@@ -41,7 +41,9 @@ struct NotificationPreferencesView: View {
         catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
     private func save() async {
-        guard !busy else { return }; busy = true; defer { busy = false }
+        guard !busy else { return }
+        let epoch = session.generation
+        busy = true; defer { busy = false }
         do {
             guard configs.values.allSatisfy({ $0["type"].string != "list" || !($0["userListId"].string ?? "").isEmpty }) else { throw APIError(code: "LIST_REQUIRED", message: "请为指定列表通知选择一个列表。") }
             let fresh = try await session.call("i")
@@ -50,13 +52,34 @@ struct NotificationPreferencesView: View {
             var fields: [String: JSONValue] = [:]
             if !changedTypes.isEmpty { var merged = fresh["notificationRecieveConfig"].object; merged.merge(changedTypes) { _, new in new }; fields["notificationRecieveConfig"] = .object(merged) }
             if emailTypes != Set(original["emailNotificationTypes"].array.compactMap(\.string)) {
-                guard fresh["emailNotificationTypes"] == original["emailNotificationTypes"] else { throw APIError(code: "CONFLICT", message: "邮件偏好已改变，请重新进入核对。") }
+                guard Set(fresh["emailNotificationTypes"].array.compactMap(\.string)) == Set(original["emailNotificationTypes"].array.compactMap(\.string)) else { throw APIError(code: "CONFLICT", message: "邮件偏好已改变，请重新进入核对。") }
                 fields["emailNotificationTypes"] = .strings(emailTypes.sorted())
             }
-            guard !fields.isEmpty else { error = "没有需要保存的修改"; return }
+            guard !fields.isEmpty else {
+                if epoch == session.generation { error = "没有需要保存的修改" }
+                return
+            }
             do { _ = try await session.call("i/update", fields, mutation: true) } catch { if (error as? APIError)?.code != "OUTCOME_UNKNOWN" { throw error } }
-            let confirmed = try await session.call("i"); guard fields.allSatisfy({ confirmed[$0.key] == $0.value }) else { throw APIError.uncertain }; original = confirmed; error = "已保存通知偏好"
-        } catch { self.error = error.localizedDescription }
+            let confirmed = try await session.call("i")
+            let verified = fields.allSatisfy { key, expected in
+                if key == "emailNotificationTypes" {
+                    return Set(confirmed[key].array.compactMap(\.string)) == Set(expected.array.compactMap(\.string))
+                }
+                return confirmed[key] == expected
+            }
+            guard verified else { throw APIError.uncertain }
+            guard epoch == session.generation else { return }
+            configs = confirmed["notificationRecieveConfig"].object
+            emailTypes = Set(confirmed["emailNotificationTypes"].array.compactMap(\.string))
+            original = confirmed
+            try? await session.refreshUser()
+            guard epoch == session.generation else { return }
+            error = "已保存通知偏好"
+        } catch {
+            if epoch == session.generation && !(error is CancellationError) && !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -77,14 +100,31 @@ struct OlderNotesPrivacyView: View {
             .safeAreaInset(edge: .top) { if let error { Text(error).font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding().background(PUBOTheme.panel) } }
     }
     private func save() async {
-        guard !busy else { return }; busy = true; defer { busy = false }
+        guard !busy else { return }
+        let epoch = session.generation
+        busy = true; defer { busy = false }
         do {
             let changed = ["makeNotesFollowersOnlyBefore": followers, "makeNotesHiddenBefore": hidden].filter { original[$0.key] != $0.value }
-            guard !changed.isEmpty else { error = "没有需要保存的修改"; return }
+            guard !changed.isEmpty else {
+                if epoch == session.generation { error = "没有需要保存的修改" }
+                return
+            }
             let fresh = try await session.call("i"); guard changed.allSatisfy({ fresh[$0.key] == original[$0.key] }) else { throw APIError(code: "CONFLICT", message: "设置已改变，请重新进入核对。") }
             do { _ = try await session.call("i/update", changed, mutation: true) } catch { if (error as? APIError)?.code != "OUTCOME_UNKNOWN" { throw error } }
-            let checked = try await session.call("i"); guard changed.allSatisfy({ checked[$0.key] == $0.value }) else { throw APIError.uncertain }; original = checked; error = "已保存旧帖可见性"
-        } catch { self.error = error.localizedDescription }
+            let checked = try await session.call("i")
+            guard changed.allSatisfy({ checked[$0.key] == $0.value }) else { throw APIError.uncertain }
+            guard epoch == session.generation else { return }
+            followers = checked["makeNotesFollowersOnlyBefore"]
+            hidden = checked["makeNotesHiddenBefore"]
+            original = checked
+            try? await session.refreshUser()
+            guard epoch == session.generation else { return }
+            error = "已保存旧帖可见性"
+        } catch {
+            if epoch == session.generation && !(error is CancellationError) && !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
     }
 }
 

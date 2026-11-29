@@ -24,14 +24,20 @@ public enum NotificationTab: String, CaseIterable, Sendable {
     public var endpoint: String { self == .all ? "i/notifications-grouped" : "notes/mentions" }
     public var limit: Int { self == .all ? 20 : 10 }
 
-    public func parameters(filter: NotificationKind?, until: String?, oldestFirst: Bool = false, date: Date? = nil) -> [String: JSONValue] {
+    public func parameters(filter: NotificationKind?, until: String?, oldestFirst: Bool = false, date: Date? = nil, calendar: Calendar = .current) -> [String: JSONValue] {
         var result: [String: JSONValue] = ["limit": .number(Double(limit))]
         if self == .all, let filter { result["includeTypes"] = .strings([filter.rawValue]) }
         if self == .directNotes { result["visibility"] = .string("specified") }
         let forward = self != .all && oldestFirst
         if let until { result[forward ? "sinceId" : "untilId"] = .string(until) }
         else if self != .all, let date {
-            result[forward ? "sinceDate" : "untilDate"] = .number(floor(date.timeIntervalSince1970 * 1000))
+            let start = calendar.startOfDay(for: date)
+            if forward {
+                result["sinceDate"] = .number(floor(start.timeIntervalSince1970 * 1000))
+            } else {
+                let nextStart = calendar.date(byAdding: .day, value: 1, to: start).map { calendar.startOfDay(for: $0) } ?? start.addingTimeInterval(86_400)
+                result["untilDate"] = .number(floor(nextStart.timeIntervalSince1970 * 1000) - 1)
+            }
         } else if forward { result["sinceId"] = .string("0") }
         return result
     }

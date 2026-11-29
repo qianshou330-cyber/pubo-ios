@@ -36,6 +36,7 @@ struct ComposeView: View {
     @State private var restored = false
     @State private var ownerID: String?
     @State private var confirmRetry = false
+    @State private var confirmDiscardClose = false
     @State private var uploadTask: Task<Void, Never>?
     @State private var choosingEmoji = false
     @State private var showingPreview = false
@@ -45,8 +46,16 @@ struct ComposeView: View {
     @State private var camera = false
     // UITextView owns focus; SwiftUI FocusState without a focused view resets after the first key.
     @State private var editingText = false
-    private var key: String { "compose-" + (replyTo?.id ?? renote?.id ?? channelID ?? "new") }
+    private var key: String { ComposePrivacy.draftKey(replyID: replyTo?.id, quoteID: renote?.id, channelID: channelID) }
     private var editable: Bool { restored && !busy && draft.outcome == "ready" }
+    private var isEmptyDraft: Bool {
+        draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        draft.cw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+        draft.files.isEmpty &&
+        draft.poll == nil &&
+        draft.scheduledAt == nil &&
+        draft.outcome == "ready"
+    }
     private var needsWarningAnnotation: Bool {
         // The two uncontextualized constructors are the World sheet and fixed composer.
         WorldComposeWarning.needsAnnotation(enabled: draft.useCW, text: draft.cw,
@@ -87,18 +96,18 @@ struct ComposeView: View {
                                 if draft.text.isEmpty { Text(replyTo != nil ? "写下你的回复…" : "有什么新鲜事？").font(.subheadline).foregroundStyle(PUBOTheme.secondary.opacity(0.65)).padding(.top, 8).padding(.leading, 5).allowsHitTesting(false).accessibilityHidden(true) }
                             }.disabled(!editable)
                         if let sendProblem { Text(sendProblem).font(.caption).foregroundStyle(.red).accessibilityIdentifier("compose.limit") }
-                        if editable { ComposeSuggestions(text: $draft.text) }
+                        if editable { ComposeSuggestions(text: $draft.text, selection: $textSelection) }
                         if let replyTo, replyTo["visibility"].string != "public" {
                             Text("回复不会扩大原帖的可见范围；可以选择更严格的范围。").font(.caption).foregroundStyle(PUBOTheme.secondary)
                         }
                         if draft.visibility == "specified" {
-                            ForEach(draft.visibleUsers ?? []) { user in HStack { Text(user.displayName); Spacer(); Button("移除") { draft.visibleUsers?.removeAll { $0.id == user.id }; save() } } }
+                            ForEach(draft.visibleUsers ?? []) { user in HStack { Text(user.displayName); Spacer(); Button("移除") { draft.visibleUsers?.removeAll { $0.id == user.id }; save() }.disabled(!editable) } }
                             Button("添加可见用户") { choosingRecipient = true }.disabled(!editable)
                         }
                         if draft.scheduledAt != nil {
-                            DatePicker("发布时间", selection: Binding(get: { draft.scheduledAt ?? Date().addingTimeInterval(3600) }, set: { draft.scheduledAt = $0; save() }), in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                            DatePicker("发布时间", selection: Binding(get: { draft.scheduledAt ?? Date().addingTimeInterval(3600) }, set: { draft.scheduledAt = $0; save() }), in: Date()..., displayedComponents: [.date, .hourAndMinute]).disabled(!editable)
                             Text("由 PUBO 服务器定时发布，关闭 App 后仍可执行。").font(.caption)
-                            Button("取消定时") { draft.scheduledAt = nil; save() }
+                            Button("取消定时") { draft.scheduledAt = nil; save() }.disabled(!editable)
                         }
                         ForEach(draft.files) { file in
                             HStack { Image(systemName: "paperclip"); Text(file["name"].string ?? "已上传附件").lineLimit(2); Spacer(); Button("设置") { editingFile = file }; Button("移除") { draft.files.removeAll { $0.id == file.id }; save() } }
@@ -117,7 +126,7 @@ struct ComposeView: View {
                                 Text("请先检查自己的帖子。此接口不能保证重复提交只产生一条帖子，客户端不会自动重发。")
                                 if let user = session.user { NavigationLink("查看我的帖子") { ProfileView(userID: user.id) } }
                                 if draft.scheduledAt != nil { NavigationLink("核对定时帖子") { ScheduledNotesView() } }
-                                Button("已核对记录，恢复手动提交") { confirmRetry = true }
+                                Button("已核对记录，恢复手动提交") { confirmRetry = true }.disabled(busy)
                             }.font(.callout).padding(12).background(PUBOTheme.button, in: RoundedRectangle(cornerRadius: 8))
                         }
                     }.padding(.horizontal, 16).padding(.bottom, 20)
@@ -143,9 +152,19 @@ struct ComposeView: View {
                 .onChange(of: draft.cw) { _, _ in save() }
                 .onChange(of: draft.visibility) { _, _ in save() }
                 .onChange(of: draft.useCW) { _, _ in save() }
-                .onChange(of: selected) { _, values in uploadTask = Task { await upload(values) } }
+                .onChange(of: selected) { _, values in
+                    guard !values.isEmpty else { return }
+                    selected = []
+                    let previous = uploadTask
+                    previous?.cancel()
+                    uploadTask = Task {
+                        if let previous { await previous.value }
+                        guard !Task.isCancelled else { return }
+                        await upload(values)
+                    }
+                }
                 .onDisappear { uploadTask?.cancel() }
-                .sheet(isPresented: $choosingEmoji) { ReactionPicker { TextInsertion.insert($0, into: &draft.text, selection: &textSelection) }.environment(\.dynamicTypeSize, typeSize) }
+                .sheet(isPresented: $choosingEmoji) { ReactionPicker { flushComposerText(); TextInsertion.insert($0, into: &draft.text, selection: &textSelection) }.environment(\.dynamicTypeSize, typeSize) }
                 .sheet(isPresented: $choosingDrive) { DrivePicker { file in if draft.files.count < 16 && !draft.files.contains(where: { $0.id == file.id }) { draft.files.append(file); save() } }.environment(\.dynamicTypeSize, typeSize) }
                 .sheet(isPresented: $choosingRecipient) { UserPicker { user in
                     if replyTo?["visibility"].string == "specified", !ComposePrivacy.replyRecipientIDs(replyTo, accountID: ownerID ?? "").contains(user.id) {
@@ -154,16 +173,33 @@ struct ComposeView: View {
                     if !(draft.visibleUsers ?? []).contains(where: { $0.id == user.id }) { draft.visibleUsers = (draft.visibleUsers ?? []) + [user]; applyPrivacy(); save() }
                 } }
                 .sheet(item: $editingFile) { file in AttachmentMetadataEditor(file: file) { current in draft.files = draft.files.map { $0.id == current.id ? current : $0 }; save() } }
-                .fullScreenCover(isPresented: $camera) { CameraCapture { result in camera = false; uploadTask = Task { await uploadCapture(result) } }.ignoresSafeArea() }
+                .fullScreenCover(isPresented: $camera) {
+                    CameraCapture { result in
+                        camera = false
+                        let previous = uploadTask
+                        previous?.cancel()
+                        uploadTask = Task {
+                            if let previous { await previous.value }
+                            guard !Task.isCancelled else { return }
+                            await uploadCapture(result)
+                        }
+                    }.ignoresSafeArea()
+                }
                 .photosPicker(isPresented: $showingPhotoPicker, selection: $selected, maxSelectionCount: max(1, 16 - draft.files.count), matching: .any(of: [.images, .videos]))
-                .confirmationDialog("只有确认原帖未发布时才重新提交，否则可能产生重复帖子。", isPresented: $confirmRetry) { Button("确认恢复手动提交") { draft.outcome = "ready"; save() } }
+                .confirmationDialog("只有确认原帖未发布时才重新提交，否则可能产生重复帖子。", isPresented: $confirmRetry) { Button("确认恢复手动提交") { guard !busy else { return }; draft.outcome = "ready"; save() } }
+                .alert("草稿保存失败", isPresented: $confirmDiscardClose) {
+                    Button("放弃更改并关闭", role: .destructive) { dismissKeyboard(); dismiss() }
+                    Button("继续编辑", role: .cancel) {}
+                } message: {
+                    Text("本机无法保存当前草稿，继续关闭将丢失未保存的更改。")
+                }
     }
 
     private var header: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 4))
         return layout {
             HStack(spacing: 6) {
-                Button { if save() && !embedded { dismiss() } } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                Button { closeComposer() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
                     .accessibilityLabel("保存并关闭").accessibilityIdentifier("compose.close").disabled(busy).opacity(embedded ? 0 : 1).allowsHitTesting(!embedded)
                 if let user = session.user { Avatar(user: user, size: 28).accessibilityHidden(false).accessibilityLabel(user.displayName) }
                 Spacer(minLength: 0)
@@ -187,11 +223,11 @@ struct ComposeView: View {
                     Button("添加投票") { draft.poll = PollDraft(); save() }.disabled(!editable || draft.poll != nil)
                     Button("拍摄照片或视频") { Task { await openCamera() } }.disabled(!editable || draft.files.count >= 16)
                     Button("定时发布") { draft.scheduledAt = Date().addingTimeInterval(3600); save() }.disabled(!editable || (session.user?["policies"]["scheduledNoteLimit"].int ?? 0) <= 0)
-                    if !embedded { Button("保存并关闭") { if save() { dismiss() } } }
+                    if !embedded { Button("保存并关闭") { closeComposer() } }
                 } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
                     .compositingGroup()
                     .disabled(busy).accessibilityLabel("更多").accessibilityIdentifier("compose.more")
-                Button { editingText = false; Task { await send() } } label: {
+                Button { dismissKeyboard(); Task { await send() } } label: {
                     HStack(spacing: 6) { Text(submitTitle); Image(systemName: submitIcon) }
                 }.buttonStyle(PUBOPostButtonStyle(submit: true)).disabled(!canSend).accessibilityLabel(submitTitle).accessibilityIdentifier("compose.send")
             }
@@ -205,11 +241,11 @@ struct ComposeView: View {
             }.disabled(!editable || draft.files.count >= 16).accessibilityLabel("添加图片或视频")
             Button { draft.useCW.toggle() } label: { Image(systemName: "eye.slash").frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(draft.useCW ? PUBOTheme.accent : PUBOTheme.secondary) }
                 .disabled(!editable).accessibilityLabel("内容警告").accessibilityValue(draft.useCW ? "已开启" : "已关闭").accessibilityIdentifier("compose.toggleCW")
-            Button { TextInsertion.insert(" #", into: &draft.text, selection: &textSelection); editingText = true } label: { Image(systemName: "number").frame(width: 44, height: 44).contentShape(Rectangle()) }.disabled(!editable).accessibilityLabel("插入话题")
-            Button { TextInsertion.insert(" @", into: &draft.text, selection: &textSelection); editingText = true } label: { Image(systemName: "at").frame(width: 44, height: 44).contentShape(Rectangle()) }.disabled(!editable).accessibilityLabel("插入提及")
+            Button { flushComposerText(); TextInsertion.insert(" #", into: &draft.text, selection: &textSelection); editingText = true } label: { Image(systemName: "number").frame(width: 44, height: 44).contentShape(Rectangle()) }.disabled(!editable).accessibilityLabel("插入话题")
+            Button { flushComposerText(); TextInsertion.insert(" @", into: &draft.text, selection: &textSelection); editingText = true } label: { Image(systemName: "at").frame(width: 44, height: 44).contentShape(Rectangle()) }.disabled(!editable).accessibilityLabel("插入提及")
             Spacer(minLength: 0)
-            if editingText { Button { editingText = false } label: { Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("收起键盘") }
-            Button { choosingEmoji = true } label: { Image(systemName: "face.smiling").frame(width: 44, height: 44).contentShape(Rectangle()) }.disabled(!editable).accessibilityLabel("插入表情")
+            if editingText { Button { dismissKeyboard() } label: { Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel("收起键盘") }
+            Button { flushComposerText(); choosingEmoji = true } label: { Image(systemName: "face.smiling").frame(width: 44, height: 44).contentShape(Rectangle()) }.disabled(!editable).accessibilityLabel("插入表情")
         }.font(.system(size: 20)).buttonStyle(.plain).foregroundStyle(PUBOTheme.secondary)
     }
 
@@ -265,25 +301,77 @@ struct ComposeView: View {
         guard let store = session.store else { error = "本机存储不可用，暂时不能安全发送。"; return false }
         do { try store.save(draft, account: account, key: key); return true } catch { self.error = "草稿保存失败，请暂时不要关闭页面。"; return false }
     }
+    private func flushComposerText() {
+        if let live = KeyboardControl.flushActiveTextView(matching: "compose.text"), live != draft.text {
+            draft.text = live
+        }
+    }
+    private func dismissKeyboard() {
+        flushComposerText()
+        editingText = false
+        KeyboardControl.dismiss()
+    }
+    private func closeComposer() {
+        guard !embedded else { return }
+        flushComposerText()
+        if isEmptyDraft {
+            _ = save()
+            dismissKeyboard()
+            dismiss()
+            return
+        }
+        if save() {
+            dismissKeyboard()
+            dismiss()
+        } else {
+            dismissKeyboard()
+            confirmDiscardClose = true
+        }
+    }
     private func upload(_ items: [PhotosPickerItem]) async {
-        guard !busy, draft.outcome == "ready" else { return }
-        busy = true; defer { busy = false; selected = [] }
+        guard !Task.isCancelled, !items.isEmpty else { return }
+        guard editable, ownerID == session.user?.id else { return }
+        let epoch = session.generation
+        busy = true; defer { busy = false }
         for item in items {
+            guard draft.files.count < 16 else { break }
             do {
-                guard !Task.isCancelled, let data = try await item.loadTransferable(type: Data.self) else { return }
+                try Task.checkCancellation()
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    throw APIError(code: "MEDIA_UNREADABLE", message: "无法读取所选图片或视频，请重试或改选其他文件。")
+                }
+                try Task.checkCancellation()
+                guard epoch == session.generation, ownerID == session.user?.id else { return }
                 let type = item.supportedContentTypes.first ?? .data
                 let file = try await session.upload(data: data, name: "PUBO-\(UUID().uuidString).\(type.preferredFilenameExtension ?? "bin")", mime: type.preferredMIMEType ?? "application/octet-stream")
+                try Task.checkCancellation()
+                guard epoch == session.generation, ownerID == session.user?.id else { return }
                 guard !file.id.isEmpty else { throw APIError.uncertain }
-                draft.files.append(file); save()
-            } catch { self.error = error.localizedDescription; draft.lastFailure = error.localizedDescription; save(); return }
+                guard draft.files.count < 16 else { break }
+                if !draft.files.contains(where: { $0.id == file.id }) { draft.files.append(file) }
+                error = nil; draft.lastFailure = nil; save()
+            } catch is CancellationError {
+                return
+            } catch let urlError as URLError where urlError.code == .cancelled {
+                return
+            } catch {
+                guard !Task.isCancelled, epoch == session.generation else { return }
+                self.error = error.localizedDescription
+                draft.lastFailure = error.localizedDescription
+                save()
+                return
+            }
         }
     }
     private func send() async {
+        flushComposerText()
         guard !busy, draft.outcome == "ready" else { return }
         guard !needsWarningAnnotation else { return }
         applyPrivacy()
         if draft.visibility == "specified" && (draft.visibleUsers ?? []).isEmpty { error = "请至少选择一位可见用户。"; return }
         if let sendProblem { error = sendProblem; return }
+        let trimmedText = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedText.isEmpty || !draft.files.isEmpty || renote != nil || draft.poll != nil else { return }
         let poll: JSONValue?
         do {
             poll = try draft.poll?.request()
@@ -300,7 +388,7 @@ struct ComposeView: View {
         if draft.visibility == "specified" { body["visibleUserIds"] = .strings((draft.visibleUsers ?? []).map(\.id)) }
         if let poll { body["poll"] = poll }
         if !draft.files.isEmpty { body["fileIds"] = .strings(draft.files.map(\.id)) }
-        if !draft.text.isEmpty { body["text"] = .string(draft.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if !trimmedText.isEmpty { body["text"] = .string(trimmedText) }
         if draft.useCW { body["cw"] = .string(draft.cw) }
         if let replyTo { body["replyId"] = .string(replyTo.id) }
         if let renote { body["renoteId"] = .string(renote.id) }
@@ -312,7 +400,13 @@ struct ComposeView: View {
                 guard response["createdDraft"]["scheduledAt"] == body["scheduledAt"], response["createdDraft"]["isActuallyScheduled"].bool,
                       NoteReceipt.matches(.object(["createdNote": response["createdDraft"]]), authorID: ownerID ?? "", request: body) else { throw APIError.uncertain }
             } else { guard NoteReceipt.matches(response, authorID: ownerID ?? "", request: body) else { throw APIError.uncertain } }
-            draft = ComposeDraft(); save(); onSent(); if !embedded { dismiss() }
+            draft = ComposeDraft()
+            textSelection = NSRange(location: 0, length: 0)
+            error = nil
+            applyPrivacy(seedReplyRecipients: true)
+            save()
+            onSent()
+            if !embedded { dismiss() }
         } catch {
             draft.outcome = (error as? APIError)?.code == "OUTCOME_UNKNOWN" ? "uncertain" : "ready"
             self.error = error.localizedDescription; draft.lastFailure = error.localizedDescription; save()
@@ -326,9 +420,25 @@ struct ComposeView: View {
         if allowed { camera = true } else { error = "未获得相机权限，仍可从相册或网盘选择媒体。" }
     }
     private func uploadCapture(_ result: Result<(Data, String, String), Error>) async {
-        guard editable, ownerID == session.user?.id else { return }; busy = true; defer { busy = false }
-        do { let (data, name, mime) = try result.get(); let file = try await session.upload(data: data, name: name, mime: mime); try Task.checkCancellation(); draft.files.append(file); save() }
-        catch is CancellationError { } catch { self.error = error.localizedDescription }
+        guard !Task.isCancelled, editable, ownerID == session.user?.id, draft.files.count < 16 else { return }
+        let epoch = session.generation
+        busy = true; defer { busy = false }
+        do {
+            try Task.checkCancellation()
+            let (data, name, mime) = try result.get()
+            let file = try await session.upload(data: data, name: name, mime: mime)
+            try Task.checkCancellation()
+            guard epoch == session.generation, ownerID == session.user?.id else { return }
+            guard !file.id.isEmpty else { throw APIError.uncertain }
+            guard draft.files.count < 16 else { return }
+            if !draft.files.contains(where: { $0.id == file.id }) { draft.files.append(file) }
+            error = nil; draft.lastFailure = nil; save()
+        } catch is CancellationError {
+        } catch let urlError as URLError where urlError.code == .cancelled {
+        } catch {
+            guard !Task.isCancelled, epoch == session.generation else { return }
+            self.error = error.localizedDescription
+        }
     }
 }
 

@@ -75,30 +75,86 @@ func safeMediaURL(_ text: String?) -> URL? {
 
 @Observable @MainActor final class InlineEmojiStore {
     static let shared = InlineEmojiStore()
+    private static let maxCount = 128
+    private static let maxBytes = 32 * 1024 * 1024
     private(set) var images: [String: UIImage] = [:]
-    private var inFlight = Set<String>()
-    private var generation = UUID()
-    private var encodedBytes = 0
-    func clear() { generation = UUID(); images.removeAll(); encodedBytes = 0; inFlight = [] }
+    @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var itemBytes: [String: Int] = [:]
+    @ObservationIgnored private var accessOrder: [String] = []
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var encodedBytes = 0
+
+    func clear() {
+        generation = UUID()
+        let running = Array(tasks.values)
+        tasks.removeAll()
+        for task in running { task.cancel() }
+        images.removeAll()
+        itemBytes.removeAll()
+        accessOrder.removeAll()
+        encodedBytes = 0
+    }
+
     func load(_ urls: [String: URL]) async {
         let epoch = generation
-        for (name, url) in urls where images[name] == nil && !inFlight.contains(name) {
-            inFlight.insert(name)
-            defer { inFlight.remove(name) }
-            do {
-                let data: Data
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("--ui-testing") { guard let fixture = TimelineTestFixtures.media(url) else { continue }; data = fixture }
-                else { data = try await PublicImageDecoder.data(url, limit: 2_000_000) }
-                #else
-                data = try await PublicImageDecoder.data(url, limit: 2_000_000)
-                #endif
-                let rendered = try await PublicImageDecoder.decode(data, maxPixel: 100)
-                guard epoch == generation, !Task.isCancelled else { return }
-                if images.count >= 128 || encodedBytes + data.count > 32 * 1024 * 1024 { images.removeAll(); encodedBytes = 0 }
-                encodedBytes += data.count
-                images[name] = rendered
-            } catch { }
+        for (name, url) in urls {
+            if images[name] != nil {
+                touch(name)
+                continue
+            }
+            guard tasks[name] == nil else { continue }
+            let task = Task { @MainActor [weak self] in
+                defer {
+                    if let self, self.generation == epoch {
+                        self.tasks.removeValue(forKey: name)
+                    }
+                }
+                do {
+                    let data: Data
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
+                        guard let fixture = TimelineTestFixtures.media(url) else { return }
+                        data = fixture
+                    } else {
+                        data = try await PublicImageDecoder.data(url, limit: 2_000_000)
+                    }
+                    #else
+                    data = try await PublicImageDecoder.data(url, limit: 2_000_000)
+                    #endif
+                    let rendered = try await PublicImageDecoder.decode(data, maxPixel: 100)
+                    guard let self, self.generation == epoch, !Task.isCancelled else { return }
+                    self.store(rendered, bytes: data.count, forKey: name)
+                } catch { }
+            }
+            tasks[name] = task
+        }
+    }
+
+    private func touch(_ key: String) {
+        if let index = accessOrder.firstIndex(of: key) {
+            accessOrder.remove(at: index)
+        }
+        accessOrder.append(key)
+    }
+
+    private func store(_ image: UIImage, bytes: Int, forKey key: String) {
+        if let existingBytes = itemBytes[key] {
+            encodedBytes = max(0, encodedBytes - existingBytes)
+        }
+        images[key] = image
+        itemBytes[key] = bytes
+        encodedBytes += bytes
+        touch(key)
+        while (images.count > Self.maxCount || encodedBytes > Self.maxBytes) && accessOrder.count > 1 {
+            let oldest = accessOrder.removeFirst()
+            if oldest == key {
+                accessOrder.append(oldest)
+                break
+            }
+            images.removeValue(forKey: oldest)
+            if let removedBytes = itemBytes.removeValue(forKey: oldest) {
+                encodedBytes = max(0, encodedBytes - removedBytes)
+            }
         }
     }
 }
@@ -115,27 +171,26 @@ struct NoteText: View {
     var expands = true
     @State private var emojiStore = InlineEmojiStore.shared
     @State private var destination: NativeLinkTarget?
-    private var parts: [String] {
-        let pattern = try! NSRegularExpression(pattern: ":[a-zA-Z0-9_]+:")
-        let ns = text as NSString
-        var cursor = 0; var result: [String] = []
-        for match in pattern.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            if match.range.location > cursor { result.append(ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))) }
-            result.append(ns.substring(with: match.range)); cursor = NSMaxRange(match.range)
-        }
-        if cursor < ns.length { result.append(ns.substring(from: cursor)) }
-        return result
-    }
-    private var urls: [String: URL] {
+    private var parsedContent: (parts: [String], urls: [String: URL]) {
+        var merged: [String] = []
         var map: [String: URL] = [:]
-        for part in parts where part.hasPrefix(":") && part.hasSuffix(":") {
-            let name = String(part.dropFirst().dropLast())
-            let value = remoteEmojis[name].string ?? session.emojiURLString(named: name)
-            if let url = safeMediaURL(value) { map[part + url.absoluteString] = url }
+        var lastWasPlain = false
+        for part in CustomEmoji.parts(in: text) {
+            if let raw = CustomEmoji.urlString(for: part, remoteEmojis: remoteEmojis, localLookup: { name in session.emojiURLString(named: name) }),
+               let url = safeMediaURL(raw) {
+                map[part + url.absoluteString] = url
+                merged.append(part)
+                lastWasPlain = false
+            } else if lastWasPlain, !merged.isEmpty {
+                merged[merged.count - 1] += part
+            } else {
+                merged.append(part)
+                lastWasPlain = true
+            }
         }
-        return map
+        return (merged, map)
     }
-    private var legacyText: Text {
+    private func legacyText(parts: [String], urls: [String: URL]) -> Text {
         parts.reduce(Text("")) { output, part in
             if let key = urls.keys.first(where: { $0.hasPrefix(part + "https://") }), let image = emojiStore.images[key] {
                 let size = CGSize(width: 20 * min(4, max(0.25, image.size.width / max(1, image.size.height))), height: 20)
@@ -146,19 +201,20 @@ struct NoteText: View {
         }
     }
     var body: some View {
+        let content = parsedContent
         Group {
         if identifier.hasPrefix("note.") {
-        RichNoteText(parts: parts, urls: urls, images: emojiStore.images, playing: visible && phase == .active, identifier: identifier, openURL: { url in
+        RichNoteText(parts: content.parts, urls: content.urls, images: emojiStore.images, playing: visible && phase == .active, identifier: identifier, openURL: { url in
             if let link = NativeLink(url) { destination = NativeLinkTarget(link: link) }
             else if NativeLink.publicURL(url.absoluteString) != nil { UIApplication.shared.open(url) }
         }, onTap: onTap, appearance: appearance)
-        } else { legacyText.textSelection(.enabled).environment(\.openURL, OpenURLAction { url in
+        } else { legacyText(parts: content.parts, urls: content.urls).textSelection(.enabled).environment(\.openURL, OpenURLAction { url in
             if let link = NativeLink(url) { destination = NativeLinkTarget(link: link); return .handled }
             return NativeLink.publicURL(url.absoluteString) == nil ? .discarded : .systemAction
         }) }
         }.frame(maxWidth: expands ? .infinity : nil, alignment: .leading)
             .background(GeometryReader { g in Color.clear.onAppear { visible = g.frame(in: .global).intersects(UIScreen.main.bounds) }.onChange(of: g.frame(in: .global)) { _, rect in visible = rect.intersects(UIScreen.main.bounds) } })
-            .task(id: urls.keys.sorted().joined()) { await emojiStore.load(urls) }
+            .task(id: content.urls.keys.sorted().joined()) { await emojiStore.load(content.urls) }
             .onDisappear { visible = false }
             .sheet(item: $destination) { NativeLinkDestination(target: $0.link) }
     }

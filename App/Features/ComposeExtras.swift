@@ -95,10 +95,23 @@ struct CameraCapture: UIViewControllerRepresentable {
 struct ComposeSuggestions: View {
     @Environment(AppSession.self) private var session
     @Binding var text: String
+    @Binding var selection: NSRange
     @State private var values: [String] = []
-    private var suffix: String { String(text.split(whereSeparator: { $0.isWhitespace }).last ?? "") }
+    private var suffix: String { TextInsertion.trailingSuggestionToken(in: text) }
     var body: some View {
-        ScrollView(.horizontal) { HStack { ForEach(values, id: \.self) { value in Button(value) { text = String(text.dropLast(suffix.count)) + value + " "; values = [] }.buttonStyle(.bordered) } } }
+        ScrollView(.horizontal) {
+            HStack {
+                ForEach(values, id: \.self) { value in
+                    Button(value) {
+                        if let live = KeyboardControl.flushActiveTextView(matching: "compose.text"), live != text {
+                            text = live
+                        }
+                        TextInsertion.applyTrailingSuggestion(value, to: &text, selection: &selection)
+                        values = []
+                    }.buttonStyle(.bordered)
+                }
+            }
+        }
             .task(id: suffix) {
                 values = []
                 guard suffix.count >= 2 && suffix.count <= 80, suffix.hasPrefix("@") || suffix.hasPrefix("#") else { return }
@@ -107,7 +120,14 @@ struct ComposeSuggestions: View {
                     let token = suffix
                     let response = try await session.call(token.hasPrefix("@") ? "users/search" : "hashtags/search", ["query": .string(String(token.dropFirst())), "limit": .number(8)])
                     try Task.checkCancellation(); guard token == suffix else { return }
-                    values = token.hasPrefix("@") ? Record.list(response).map { "@" + ($0["username"].string ?? "") + ($0["host"].string.map { "@" + $0 } ?? "") } : response.array.compactMap(\.string).map { "#" + $0 }
+                    let raw: [String] = token.hasPrefix("@")
+                        ? Record.list(response).compactMap { user in
+                            guard let username = user["username"].string, !username.isEmpty else { return nil }
+                            return "@" + username + (user["host"].string.flatMap { $0.isEmpty ? nil : "@" + $0 } ?? "")
+                        }
+                        : response.array.compactMap(\.string).filter { !$0.isEmpty }.map { "#" + $0 }
+                    var seen = Set<String>()
+                    values = raw.filter { seen.insert($0).inserted }
                 } catch { }
             }
     }

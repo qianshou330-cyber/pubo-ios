@@ -166,10 +166,10 @@ struct TimelineView: View {
                         }
     }
     private func updateOffset(_ offset: CGFloat) {
-        if anchor == nil || anchor == "timeline-top" || anchor == "timeline-panels" { atTop = offset > -80 }
+        if anchor == nil || anchor == "timeline-top" || anchor == "timeline-composer" { atTop = offset > -80 }
     }
     private func updateAnchor(_ id: String?) {
-        atTop = id == nil || id == "timeline-top" || id == "timeline-panels"
+        atTop = id == nil || id == "timeline-top" || id == "timeline-composer"
     }
     private func switchTimeline(_ value: DragGesture.Value) {
         #if DEBUG
@@ -267,7 +267,7 @@ struct TimelineView: View {
         session.stream.showTimeline(preferences.selected, parameters: preferences.parameters)
         captureVisible()
         let epoch = session.generation, request = context, priorNewest = feed.notes.first?.id
-        if let priorNewest {
+        if !cached, let priorNewest {
             var cursor: String?; var finished = false; var pages = 0
             repeat {
                 var fields = preferences.parameters; fields["limit"] = .number(100)
@@ -298,6 +298,7 @@ struct TimelineView: View {
                     cursor = rows.last?.id; pages += 1
                 } catch { if active && !Task.isCancelled && epoch == session.generation && context == request { failedOlderRequest = false; self.error = "重连后补取失败，已保留现有帖子。" }; return }
             } while !finished && pages < 20
+            if !failedOlderRequest { self.error = nil }
             if !finished { session.timelineNotice = "离线期间帖子较多，已获取最近内容；可向下继续加载历史。" }
         } else { await load() }
         for id in TimelinePresentation.capturedIDs(feed.notes.filter { visibleIDs.contains($0.id) }).sorted().prefix(30) {
@@ -366,11 +367,14 @@ struct TimelineView: View {
                 #endif
                 return
             }
-            if older || atTop || feed.notes.isEmpty {
+            let replacingCache = !older && cached
+            if replacingCache || older || atTop || feed.notes.isEmpty {
             #if DEBUG
             RefreshDiagnostics.shared.record(.rowsApplied)
             #endif
-                feed.page(result, older: older, preferences: selected, accountID: session.user?.id) }
+                feed.page(result, older: older, preferences: selected, accountID: session.user?.id, replacing: replacingCache)
+                if replacingCache { visibleIDs.formIntersection(Set(feed.notes.map(\.id))) }
+            }
             else {
             #if DEBUG
             RefreshDiagnostics.shared.record(.rowsPending)
@@ -405,6 +409,7 @@ struct NoteCard: View {
     var hideSensitive = false
     var appearance: NoteAppearance = .standard
     var usesWorldResharePolicy = false
+    var onReplySent: (() -> Void)? = nil
     @ScaledMetric(relativeTo: .subheadline) private var actionSize = 16.3
     @ScaledMetric(relativeTo: .subheadline) private var actionCountSize = 12.6
     @State private var revealCW = false
@@ -419,6 +424,7 @@ struct NoteCard: View {
     @State private var replying = false
     @State private var quoting = false
     @State private var error: String?
+    @State private var feedback: String?
     @State private var current: Record?
     @State private var busy = false
     @State private var reporting = false
@@ -466,6 +472,7 @@ struct NoteCard: View {
                         reactions
                     }
                     actions
+                    if let feedback { Text(feedback).font(.caption).foregroundStyle(PUBOTheme.secondary) }
                     if let error { Text(error).font(.caption).foregroundStyle(.red) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -490,16 +497,16 @@ struct NoteCard: View {
             }
             .sheet(isPresented: $reactionPicker, onDismiss: { if pendingReactionConfirmation { pendingReactionConfirmation = false; confirmReaction = true } }) { ReactionPicker { reaction in
                 let previous = shown["myReaction"].string
-                proposedReaction = previous == reaction ? nil : reaction
+                proposedReaction = CustomEmoji.sameReaction(previous, reaction) ? nil : reaction
                 if previous != nil { pendingReactionConfirmation = true } else { Task { await react(reaction) } }
             } }
-            .sheet(isPresented: $replying) { ComposeView(replyTo: shown) { }.environment(\.dynamicTypeSize, typeSize) }
+            .sheet(isPresented: $replying) { ComposeView(replyTo: shown) { onReplySent?() }.environment(\.dynamicTypeSize, typeSize) }
             .sheet(isPresented: $quoting) { ComposeView(renote: shown) { }.environment(\.dynamicTypeSize, typeSize) }
             .sheet(isPresented: $reporting) { ReportView(userID: shown.user.id, context: Endpoint.origin.appendingPathComponent("notes/" + shown.id).absoluteString) }
             .sheet(isPresented: $selectingClip) { ClipPicker(noteID: shown.id) }
             .sheet(isPresented: $viewingReactions) { NavigationStack { ReactionDetailsView(noteID: shown.id).toolbar { Button("关闭") { viewingReactions = false } } } }
             .confirmationDialog("删除后无法恢复这条帖子。", isPresented: $confirmDelete) { Button("删除帖子", role: .destructive) { Task { await deleteNote() } } }
-            .confirmationDialog("屏蔽此用户？", isPresented: $confirmBlock) { Button("屏蔽", role: .destructive) { Task { do { _ = try await session.call("blocking/create", ["userId": .string(shown.user.id)], mutation: true); error = "已屏蔽" } catch { self.error = error.localizedDescription } } } }
+            .confirmationDialog("屏蔽此用户？", isPresented: $confirmBlock) { Button("屏蔽", role: .destructive) { Task { do { _ = try await session.call("blocking/create", ["userId": .string(shown.user.id)], mutation: true); error = nil; feedback = "已屏蔽" } catch { feedback = nil; self.error = error.localizedDescription } } } }
 
     }
     private var authorHeader: some View {
@@ -580,7 +587,7 @@ struct NoteCard: View {
     private func chooseReaction(_ reaction: String) {
         let previous = shown["myReaction"].string
         if previous != nil {
-            proposedReaction = previous == reaction ? nil : reaction
+            proposedReaction = CustomEmoji.sameReaction(previous, reaction) ? nil : reaction
             confirmReaction = true
         } else { Task { await react(reaction) } }
     }
@@ -589,8 +596,8 @@ struct NoteCard: View {
         do {
             let state = try await session.call("notes/state", ["noteId": .string(shown.id)])
             if state["isFavorited"].bool != wanted { _ = try await session.call(wanted ? "notes/favorites/create" : "notes/favorites/delete", ["noteId": .string(shown.id)], mutation: true) }
-            error = wanted ? "已收藏" : "已取消收藏"
-        } catch { self.error = error.localizedDescription }
+            error = nil; feedback = wanted ? "已收藏" : "已取消收藏"
+        } catch { feedback = nil; self.error = error.localizedDescription }
     }
     private func pin(_ id: String) async {
         guard !busy else { return }; busy = true; defer { busy = false }
@@ -600,17 +607,17 @@ struct NoteCard: View {
             catch { if (error as? APIError)?.code != "OUTCOME_UNKNOWN" { throw error } }
             try await session.refreshUser()
             guard (session.user?["pinnedNoteIds"].array.compactMap(\.string) ?? []).contains(id) == wanted else { throw APIError.uncertain }
-            error = wanted ? "已置顶到个人主页" : "已取消置顶"
-        } catch { self.error = error.localizedDescription }
+            error = nil; feedback = wanted ? "已置顶到个人主页" : "已取消置顶"
+        } catch { feedback = nil; self.error = error.localizedDescription }
     }
     private func deleteNote() async {
         guard !busy, let id = ownDeleteID else { return }; busy = true; defer { busy = false }
         do { _ = try await session.call("notes/delete", ["noteId": .string(id)], mutation: true); session.deletedNoteIDs.insert(id) }
         catch {
             if (error as? APIError)?.code == "OUTCOME_UNKNOWN" {
-                do { _ = try await session.call("notes/show", ["noteId": .string(id)]); self.error = APIError.uncertain.message }
-                catch { if (error as? APIError)?.code == "NO_SUCH_NOTE" { session.deletedNoteIDs.insert(id) } else { self.error = error.localizedDescription } }
-            } else { self.error = error.localizedDescription }
+                do { _ = try await session.call("notes/show", ["noteId": .string(id)]); feedback = nil; self.error = APIError.uncertain.message }
+                catch { if (error as? APIError)?.code == "NO_SUCH_NOTE" { session.deletedNoteIDs.insert(id) } else { feedback = nil; self.error = error.localizedDescription } }
+            } else { feedback = nil; self.error = error.localizedDescription }
         }
     }
     private func react(_ value: String?) async {
@@ -619,9 +626,9 @@ struct NoteCard: View {
         do {
             let before = try await session.call("notes/show", ["noteId": .string(id)])
             let previous = before["myReaction"].string
-            if previous != value {
+            if !CustomEmoji.sameReaction(previous, value) {
                 if previous != nil { _ = try await session.call("notes/reactions/delete", ["noteId": .string(id)], mutation: true) }
-                if let value { _ = try await session.call("notes/reactions/create", ["noteId": .string(id), "reaction": .string(value)], mutation: true) }
+                if let value { _ = try await session.call("notes/reactions/create", ["noteId": .string(id), "reaction": .string(CustomEmoji.normalizedReaction(value))], mutation: true) }
             }
             current = Record(try await session.call("notes/show", ["noteId": .string(id)])); error = nil
             if value != nil && !reduceMotion {
@@ -632,14 +639,35 @@ struct NoteCard: View {
             let failure = error
             if let verified = try? await session.call("notes/show", ["noteId": .string(id)]) {
                 current = Record(verified)
-                self.error = verified["myReaction"].string == value ? nil : "反应未完成，已核对当前状态，请重试。"
-            } else { self.error = failure.localizedDescription }
+                if CustomEmoji.sameReaction(verified["myReaction"].string, value) {
+                    self.error = nil
+                } else {
+                    feedback = nil
+                    self.error = "反应未完成，已核对当前状态，请重试。"
+                }
+            } else { feedback = nil; self.error = failure.localizedDescription }
         }
     }
     private func renote() async {
-        busy = true; defer { busy = false }
-        do { _ = try await session.call("notes/create", ["renoteId": .string(shown.id)], mutation: true); error = "已转发" }
-        catch { self.error = error.localizedDescription }
+        guard !busy else { return }; busy = true; defer { busy = false }
+        let privacy = ComposePrivacy.resolve(
+            visibility: shown["visibility"].string ?? "public",
+            localOnly: shown["localOnly"].bool,
+            recipientIDs: [],
+            reply: shown,
+            channelID: nil,
+            accountID: session.user?.id ?? "",
+            seedReplyRecipients: true,
+            silenced: session.user?["isSilenced"].bool ?? false
+        )
+        var body: [String: JSONValue] = [
+            "renoteId": .string(shown.id),
+            "visibility": .string(privacy.visibility),
+            "localOnly": .bool(privacy.localOnly),
+        ]
+        if privacy.visibility == "specified" { body["visibleUserIds"] = .strings(privacy.recipientIDs) }
+        do { _ = try await session.call("notes/create", body, mutation: true); error = nil; feedback = "已转发" }
+        catch { feedback = nil; self.error = error.localizedDescription }
     }
 }
 
@@ -651,13 +679,14 @@ struct NoteDetailView: View {
     @State private var error: String?
     @State private var busy = false
     @State private var failedOlder = false
+    @State private var needsRefresh = false
     var body: some View {
         List {
-            if let note { NoteCard(note: note, detail: true) }
+            if let note { NoteCard(note: note, detail: true, onReplySent: { Task { await load() } }) }
             else if busy { ProgressView("正在加载帖子…") }
             if !busy, let error { ErrorBanner(message: error) { Task { await load(older: failedOlder) } } }
             Section("回复") {
-                ForEach(replyPage.rows) { NoteCard(note: $0) }
+                ForEach(replyPage.rows) { NoteCard(note: $0, onReplySent: { Task { await load() } }) }
                 if replyPage.olderCursor != nil {
                     Button("加载更多回复") { Task { await load(older: true) } }.disabled(busy)
                 }
@@ -665,18 +694,44 @@ struct NoteDetailView: View {
         }.puboList().navigationTitle("帖子").task { await load() }.refreshable { await load() }
     }
     private func load(older: Bool = false) async {
-        guard !busy else { return }
+        guard !busy else {
+            if !older { needsRefresh = true }
+            return
+        }
         let cursor = older ? replyPage.olderCursor : nil
         guard !older || cursor != nil else { return }
-        busy = true; defer { busy = false }
+        let epoch = session.generation
+        busy = true
+        if !older { needsRefresh = false }
+        defer {
+            busy = false
+            if needsRefresh {
+                needsRefresh = false
+                if !Task.isCancelled && epoch == session.generation {
+                    Task { await load() }
+                }
+            }
+        }
         do {
-            if !older { note = Record(try await session.call("notes/show", ["noteId": .string(noteID)])) }
+            if !older {
+                let loaded = Record(try await session.call("notes/show", ["noteId": .string(noteID)]))
+                try Task.checkCancellation()
+                guard epoch == session.generation else { return }
+                guard loaded.id == noteID else { throw APIError.invalidResponse }
+                note = loaded
+            }
             var fields: [String: JSONValue] = ["noteId": .string(noteID), "limit": .number(Double(NoteDetailReplyPage.limit))]
             if let cursor { fields["untilId"] = .string(cursor) }
             let result = try await session.call("notes/replies", fields)
+            try Task.checkCancellation()
+            guard epoch == session.generation else { return }
             try replyPage.apply(result, older: older)
             failedOlder = false; error = nil
-        } catch { failedOlder = older; self.error = error.localizedDescription }
+        } catch is CancellationError {
+        } catch {
+            guard !Task.isCancelled, epoch == session.generation else { return }
+            failedOlder = older; self.error = error.localizedDescription
+        }
     }
 }
 

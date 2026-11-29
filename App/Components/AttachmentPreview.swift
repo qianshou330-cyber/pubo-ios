@@ -41,6 +41,36 @@ struct ZoomableImage: UIViewRepresentable {
     }
 }
 
+@MainActor
+private enum TempAttachmentRetention {
+    private static var activeCounts: [URL: Int] = [:]
+    private static var pendingRemoval = Set<URL>()
+
+    static func begin(_ url: URL) {
+        activeCounts[url, default: 0] += 1
+    }
+
+    static func end(_ url: URL) {
+        let remaining = (activeCounts[url] ?? 1) - 1
+        if remaining > 0 {
+            activeCounts[url] = remaining
+        } else {
+            activeCounts.removeValue(forKey: url)
+            if pendingRemoval.remove(url) != nil {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    static func removeOrDefer(_ url: URL) {
+        if (activeCounts[url] ?? 0) > 0 {
+            pendingRemoval.insert(url)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
 struct AttachmentPreviewContent: View {
     @Environment(AppSession.self) private var session
     let data: Data
@@ -79,6 +109,8 @@ struct AttachmentPreviewContent: View {
         let authorization = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard active, owner == session.generation, !Task.isCancelled else { return }
         guard authorization == .authorized || authorization == .limited else { feedback = "未获得添加到相册权限；仍可选择保存到文件。"; return }
+        TempAttachmentRetention.begin(url)
+        defer { TempAttachmentRetention.end(url) }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 if mime.hasPrefix("video/") { _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url) }
@@ -111,6 +143,7 @@ struct PublicAttachmentPreview: View {
         }
     }
     private func load() async {
+        error = nil
         guard (!file["isSensitive"].bool || allowSensitive), let source = safeMediaURL(file["url"].string) else { error = "无法在 App 打开此附件"; return }
         let epoch = session.generation
         do {
@@ -132,7 +165,8 @@ struct PublicAttachmentPreview: View {
             let destination = FileManager.default.temporaryDirectory.appendingPathComponent("pubo-private-\(UUID().uuidString).\(ext)")
             try content.write(to: destination, options: [.atomic, .completeFileProtection])
             clear(); localURL = destination; data = content; previewImage = decoded; animatedImage = decoded as? SDAnimatedImage; error = nil
+        } catch is CancellationError {
         } catch { if epoch == session.generation && !Task.isCancelled { self.error = error.localizedDescription } }
     }
-    private func clear() { data = nil; animatedImage = nil; previewImage = nil; if let localURL { try? FileManager.default.removeItem(at: localURL) }; localURL = nil }
+    private func clear() { data = nil; animatedImage = nil; previewImage = nil; if let localURL { TempAttachmentRetention.removeOrDefer(localURL) }; localURL = nil }
 }

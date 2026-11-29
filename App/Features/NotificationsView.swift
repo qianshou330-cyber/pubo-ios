@@ -174,7 +174,7 @@ struct NotificationsView: View {
                         .background(PUBOTheme.panel, in: RoundedRectangle(cornerRadius: 8))
                 }.compositingGroup().accessibilityIdentifier("notifications.order")
                 Button {
-                    options[tab, default: .init()].date = noteOptions.date == nil ? Date() : nil
+                    options[tab, default: .init()].date = noteOptions.date == nil ? Calendar.current.startOfDay(for: Date()) : nil
                 } label: { headerIcon("calendar") }.accessibilityLabel("日期").accessibilityIdentifier("notifications.date")
                     .foregroundStyle(noteOptions.date == nil ? PUBOTheme.text : PUBOTheme.accent)
                 Button { Task { await load() } } label: { headerIcon("arrow.clockwise") }
@@ -355,26 +355,38 @@ struct NotificationsView: View {
     }
     private func markRead() async {
         guard !markingRead else { return }
+        let epoch = session.generation
         markingRead = true
         readConfirmation = nil
         defer { markingRead = false }
         do {
             _ = try await session.call("notifications/mark-all-as-read", mutation: true)
+            guard epoch == session.generation else { return }
+            session.recordNotificationsRead()
             if active && tab == .all { readConfirmation = UUID() }
             Task { await session.refreshUnread() }
-        } catch { if !Task.isCancelled { actionMessage = error.localizedDescription } }
+        } catch {
+            if epoch == session.generation && !(error is CancellationError) && !Task.isCancelled {
+                actionMessage = error.localizedDescription
+            }
+        }
     }
     private func respond(_ item: Record, accept: Bool) async {
         guard requestStates[item.id] == nil, !item.user.id.isEmpty else { return }
+        let epoch = session.generation
         requestStates[item.id] = "处理中…"
         do {
             _ = try await session.call(accept ? "following/requests/accept" : "following/requests/reject", ["userId": .string(item.user.id)], mutation: true)
+            guard epoch == session.generation else { return }
             requestStates[item.id] = accept ? "已接受" : "已拒绝"
+            await session.refreshUnread()
+            await session.refreshFollowRequestBadge()
         } catch {
-            if (error as? APIError) == .uncertain {
+            guard epoch == session.generation else { return }
+            if (error as? APIError)?.code == "OUTCOME_UNKNOWN" {
                 requestStates[item.id] = "结果待核对，请打开关注申请查看。"
             } else { requestStates[item.id] = nil }
-            actionMessage = error.localizedDescription
+            if !(error is CancellationError) && !Task.isCancelled { actionMessage = error.localizedDescription }
         }
     }
 }

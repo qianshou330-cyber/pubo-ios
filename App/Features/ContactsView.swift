@@ -40,7 +40,7 @@ struct ContactsView: View {
             .onDisappear { visible = false; readID = UUID(); loading = false; showName = false; deleting = nil }
             .alert(editing == nil ? "新建联系人分组" : "重命名分组", isPresented: $showName) {
                 TextField("分组名称", text: $name)
-                Button("保存") { let generation = session.generation; Task { await save(expectedGeneration: generation) } }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 100)
+                Button("保存") { let generation = session.generation, target = editing; Task { await save(target: target, expectedGeneration: generation) } }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 100)
                 Button("取消", role: .cancel) { }
             }
             .confirmationDialog("删除联系人分组？会话和联系人账号仍会保留。", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
@@ -65,15 +65,16 @@ struct ContactsView: View {
             self.error = error.localizedDescription
         }
     }
-    private func save(expectedGeneration: UUID) async {
-        guard expectedGeneration == session.generation, visible, !busy, !uncertain else { return }
-        let generation = session.generation, ticket = UUID(), target = editing
+    private func save(target: Record?, expectedGeneration: UUID) async {
+        guard expectedGeneration == session.generation, visible, !busy, target != nil || !uncertain else { return }
+        let generation = session.generation, ticket = UUID()
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.count <= 100 else { return }
         busy = true; writeID = ticket; readID = UUID(); loading = false
         var failure: String?
+        var markedPending = false
         do {
-            if target == nil { try session.markPendingAction("contact-group-create", pending: true) }
+            if target == nil { try session.markPendingAction("contact-group-create", pending: true); markedPending = true }
             var fields: [String: JSONValue] = ["name": .string(title)]
             if let target { fields["groupId"] = .string(target.id) }
             _ = try await session.call(target == nil ? "chat/contact-groups/create" : "chat/contact-groups/update", fields, mutation: true)
@@ -82,7 +83,16 @@ struct ContactsView: View {
             error = nil
         } catch {
             guard writeID == ticket, generation == session.generation else { return }
-            uncertain = (error as? APIError)?.code == "OUTCOME_UNKNOWN" || session.hasPendingAction("contact-group-create")
+            if target == nil {
+                if markedPending, let apiError = error as? APIError, apiError.code != "OUTCOME_UNKNOWN" {
+                    if (try? session.markPendingAction("contact-group-create", pending: false)) != nil { uncertain = false }
+                    else { uncertain = true }
+                } else {
+                    uncertain = (error as? APIError)?.code == "OUTCOME_UNKNOWN" || session.hasPendingAction("contact-group-create")
+                }
+            } else {
+                uncertain = session.hasPendingAction("contact-group-create")
+            }
             failure = error.localizedDescription
         }
         guard writeID == ticket, generation == session.generation else { return }

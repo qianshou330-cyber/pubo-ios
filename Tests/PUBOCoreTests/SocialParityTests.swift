@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import PUBOCore
 
@@ -49,5 +50,33 @@ final class SocialParityTests: XCTestCase {
         XCTAssertEqual(SendFeedback.messageSummary(voice), "[语音]")
         var recalled = voice.object; recalled["recalledAt"] = .string("now"); recalled["text"] = .string("旧内容")
         XCTAssertEqual(SendFeedback.messageSummary(.object(recalled)), "消息已撤回")
+    }
+    func testTrailingSuggestionTokenStopsAfterWhitespaceAndAdvancesUTF16Selection() {
+        XCTAssertEqual(TextInsertion.trailingSuggestionToken(in: "hello @al"), "@al")
+        XCTAssertEqual(TextInsertion.trailingSuggestionToken(in: "hello @al "), "")
+        XCTAssertEqual(TextInsertion.trailingSuggestionToken(in: "hello @al\n"), "")
+        XCTAssertEqual(TextInsertion.trailingSuggestionToken(in: "hello #pubo\t"), "")
+        XCTAssertEqual(TextInsertion.trailingSuggestionToken(in: ""), "")
+        XCTAssertEqual(TextInsertion.trailingSuggestionToken(in: "line1\n#pu"), "#pu")
+
+        var text = "前😀 @al"
+        var selection = NSRange(location: 2, length: 0)
+        TextInsertion.applyTrailingSuggestion("@alice@bolubo.com", to: &text, selection: &selection)
+        XCTAssertEqual(text, "前😀 @alice@bolubo.com ")
+        XCTAssertEqual(text.count, 21)
+        XCTAssertEqual((text as NSString).length, 22)
+        XCTAssertEqual(selection, NSRange(location: 22, length: 0))
+
+        var spaced = "hello @al "
+        var spacedSelection = NSRange(location: 5, length: 0)
+        TextInsertion.applyTrailingSuggestion("@alice", to: &spaced, selection: &spacedSelection)
+        XCTAssertEqual(spaced, "hello @al ")
+        XCTAssertEqual(spacedSelection, NSRange(location: 5, length: 0))
+
+        var tagged = "line1\n#pu"
+        var taggedSelection = NSRange(location: 0, length: 0)
+        TextInsertion.applyTrailingSuggestion("#pubo", to: &tagged, selection: &taggedSelection)
+        XCTAssertEqual(tagged, "line1\n#pubo ")
+        XCTAssertEqual(taggedSelection, NSRange(location: (tagged as NSString).length, length: 0))
     }
 }

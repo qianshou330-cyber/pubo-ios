@@ -658,7 +658,21 @@ struct ChatView: View {
         let attempt = UUID().uuidString
         traceLoad("load-start", attempt: attempt)
         let epoch = syncEpoch
-        defer { loadOwnership.finish(request); traceLoad("load-exit", attempt: attempt, current: epoch == syncEpoch) }
+        let accountGeneration = session.generation
+        var fullStatePending = false
+        var inFlightChangedIDs: Set<String> = []
+        var failed = false
+        defer { loadOwnership.finish(request); traceLoad("load-exit", attempt: attempt, current: epoch == syncEpoch)
+            if !inFlightChangedIDs.isEmpty && session.generation == accountGeneration {
+                session.changedChatIDs.formUnion(inFlightChangedIDs)
+            }
+            if fullStatePending && session.generation == accountGeneration {
+                needsFullState = true
+            }
+            if !failed && active && !Task.isCancelled && session.generation == accountGeneration && (needsFullState || !session.changedChatIDs.isEmpty) {
+                Task { await load() }
+            }
+        }
         retryOlder = older; loadError = nil
         do {
             var fields: [String: JSONValue] = ["userId": .string(peer.id), "limit": .number(50)]
@@ -671,27 +685,32 @@ struct ChatView: View {
             if !contextMode || older { if older || messages.count <= 50 { hasMore = result.count == 50 && messages.count < 2_000 } }
             if let author = session.user?.id { pending.removeAll { item in result.contains { item.matches($0, authorID: author) } }; persist() }
             let all = needsFullState
+            if all { needsFullState = false; fullStatePending = true }
             let ids = Array(Set((all ? messages.map(\.id) : []) + Array(session.changedChatIDs)).union(ChatReferences.ids(messages, draft: reply))).sorted()
             for offset in stride(from: 0, to: ids.count, by: 100) {
                 let batch = Array(ids[offset..<min(offset + 100, ids.count)])
+                let consumed = session.changedChatIDs.intersection(batch)
+                session.changedChatIDs.subtract(consumed)
+                inFlightChangedIDs = consumed
                 traceLoad("state-request", attempt: attempt)
                 let state = try await session.call("chat/messages/state", ["userId": .string(peer.id), "messageIds": .strings(batch)])
                 traceLoad("state-return", attempt: attempt, current: epoch == syncEpoch)
                 guard epoch == syncEpoch, !Task.isCancelled else { return }
                 guard case .array = state["messages"], case .array = state["missingIds"] else { throw APIError.invalidResponse }
+                inFlightChangedIDs = []
                 let updates = Record.list(state["messages"]).filter { batch.contains($0.id) }
                 let missing = state["missingIds"].array.compactMap(\.string).filter { batch.contains($0) }
                 let visible = Set(messages.map(\.id))
                 messages = ChatRecords.merge(messages, updates.filter { visible.contains($0.id) }, missingIDs: missing)
                 messages = ChatReferences.reconcile(messages, targets: updates, missing: missing)
-                session.changedChatIDs.subtract(batch)
                 updateDraft(targets: updates, missing: missing)
                 if let preview, missing.contains(preview.messageID) || updates.contains(where: { $0.id == preview.messageID && !$0["recalledAt"].isNull }) { self.preview = nil }
             }
-            if all { needsFullState = false }
+            fullStatePending = false
             initialLoadCompleted = true; loadError = nil
             traceLoad("published", attempt: attempt)
         } catch {
+            failed = true
             traceLoad("caught", attempt: attempt, current: epoch == syncEpoch)
             if active, epoch == syncEpoch, !Task.isCancelled { loadError = error.localizedDescription }
         }

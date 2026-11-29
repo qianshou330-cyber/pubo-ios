@@ -30,6 +30,7 @@ struct RichNoteText: UIViewRepresentable {
     }
     func updateUIView(_ view: AnimatedTextView, context: Context) {
         context.coordinator.menuActions = menuActions; context.coordinator.openURL = openURL; context.coordinator.onTap = onTap; context.coordinator.view = view
+        if onTap == nil { context.coordinator.hadSelectionOnTouch = false }
         // H5's 14px base is 0.9em in a phone-width note container.
         // SwiftUI's dynamicTypeSize (including accessibility overrides) need not
         // match UIKit's ambient trait collection. Never scale the explicit value twice.
@@ -100,7 +101,7 @@ struct RichNoteText: UIViewRepresentable {
         }
         return CGSize(width: fittedWidth, height: max(1, uiView.sizeThatFits(CGSize(width: fittedWidth, height: .greatestFiniteMagnitude)).height))
     }
-    static func dismantleUIView(_ view: AnimatedTextView, coordinator: Coordinator) { coordinator.menuActions = []; view.clearAnimations(); view.delegate = nil }
+    static func dismantleUIView(_ view: AnimatedTextView, coordinator: Coordinator) { coordinator.menuActions = []; coordinator.hadSelectionOnTouch = false; view.clearAnimations(); view.delegate = nil }
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         weak var view: AnimatedTextView?
         var renderKey: String?
@@ -119,7 +120,12 @@ struct RichNoteText: UIViewRepresentable {
             let commands: [UIMenuElement] = menuActions.map { $0.uiAction }
             return UIMenu(children: commands + suggestedActions)
         }
-        func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool { openURL?(URL); return false }
+        var hadSelectionOnTouch = false
+        func textView(_ textView: UITextView, shouldInteractWith URL: URL, in characterRange: NSRange, interaction: UITextItemInteraction) -> Bool {
+            guard interaction == .invokeDefaultAction, textView.selectedRange.length == 0 else { return false }
+            openURL?(URL)
+            return false
+        }
         private func link(at point: CGPoint, view: UITextView) -> Bool {
             guard view.attributedText.length > 0 else { return false }
             let glyph = view.layoutManager.glyphIndex(for: point, in: view.textContainer)
@@ -128,8 +134,25 @@ struct RichNoteText: UIViewRepresentable {
             let index = view.layoutManager.characterIndexForGlyph(at: glyph)
             return index < view.attributedText.length && view.attributedText.attribute(.link, at: index, effectiveRange: nil) != nil
         }
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool { guard let view else { return false }; return onTap != nil && !link(at: touch.location(in: view), view: view) }
-        @objc func tap(_ recognizer: UITapGestureRecognizer) { if recognizer.state == .ended { onTap?() } }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let view, onTap != nil else {
+                hadSelectionOnTouch = false
+                return false
+            }
+            hadSelectionOnTouch = view.selectedRange.length > 0
+            if hadSelectionOnTouch { return true }
+            return !link(at: touch.location(in: view), view: view)
+        }
+        @objc func tap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended else { return }
+            if let view, hadSelectionOnTouch || view.selectedRange.length > 0 {
+                hadSelectionOnTouch = false
+                view.selectedRange = NSRange(location: 0, length: 0)
+                return
+            }
+            hadSelectionOnTouch = false
+            onTap?()
+        }
     }
     final class AnimatedTextView: UITextView {
         var playing = false

@@ -109,6 +109,7 @@ struct CollectionEditor: View {
             else { values["userListId"] = .null }
         }
         var request = values.filter { allowed.contains($0.key) }
+        let epoch = session.generation
         busy = true; defer { busy = false }
         do {
             if let item {
@@ -125,11 +126,25 @@ struct CollectionEditor: View {
             } else {
                 guard canSave else { throw APIError(code: "CHANNEL_CREATE_UNAVAILABLE", message: "当前账号没有创建频道的权限。") }
                 try session.markPendingAction(pendingKey, pending: true); pending = true
-                let result = Record(try await session.call(kind.base + "/create", request, mutation: true)); guard !result.id.isEmpty else { throw APIError.uncertain }
+                do {
+                    let result = Record(try await session.call(kind.base + "/create", request, mutation: true))
+                    guard !result.id.isEmpty else { throw APIError.uncertain }
+                } catch {
+                    if epoch == session.generation, let apiError = error as? APIError, apiError.code != "OUTCOME_UNKNOWN" {
+                        if (try? session.markPendingAction(pendingKey, pending: false)) != nil { pending = false }
+                    }
+                    throw error
+                }
+                guard epoch == session.generation else { return }
                 try session.markPendingAction(pendingKey, pending: false); pending = false
             }
+            guard epoch == session.generation else { return }
             dismiss()
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            if epoch == session.generation && !(error is CancellationError) && !Task.isCancelled {
+                self.error = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -147,8 +162,11 @@ struct CollectionMembersView: View {
                 let user = Record(row["user"])
                 VStack(alignment: .leading) {
                     NavigationLink { ProfileView(userID: user.id) } label: { HStack { Avatar(user: user); Text(user.displayName) } }
+                        .buttonStyle(.plain)
                     Button(row["withReplies"].bool ? "不接收此用户的回复" : "接收此用户的回复") { Task { await change("update-membership", user.id, withReplies: !row["withReplies"].bool) } }
-                }.swipeActions { Button("移出列表", role: .destructive) { Task { await change("pull", user.id) } } }
+                        .buttonStyle(.borderless)
+                        .disabled(busy)
+                }.swipeActions { Button("移出列表", role: .destructive) { Task { await change("pull", user.id) } }.disabled(busy) }
             }
             if more { Button("加载更多成员") { Task { await load(older: true) } }.disabled(busy) }
             if busy { ProgressView() }; if let error { ErrorBanner(message: error) }

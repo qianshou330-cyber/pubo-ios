@@ -90,7 +90,7 @@ struct NoteReactionStrip: View {
                         NoteReactionButton(reaction: reaction,
                             count: note["reactions"][reaction].int,
                             emojis: note["reactionEmojis"],
-                            selected: note["myReaction"].string == reaction,
+                            selected: CustomEmoji.sameReaction(note["myReaction"].string, reaction),
                             pulse: pulse, identifier: "note.reaction." + note.id + "." + reaction,
                             action: { choose(reaction) }, appearance: appearance)
                             .disabled(disabled)

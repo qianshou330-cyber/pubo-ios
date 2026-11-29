@@ -45,14 +45,15 @@ public struct NoteStreamEvent: Equatable, Sendable {
             if kind == "deleted" { return .object(["id": .string(id), "isHidden": .bool(true), "deleted": .bool(true)]) }
             if kind == "reacted" || kind == "unreacted", let reaction = body["reaction"].string {
                 var reactions = value["reactions"].object
+                let reactionKey = reactions.keys.sorted().first { CustomEmoji.sameReaction($0, reaction) } ?? reaction
                 let ownEvent = body["userId"].string == accountID && accountID != nil
-                let alreadyApplied = ownEvent && (kind == "reacted" ? value["myReaction"].string == reaction : value["myReaction"].string != reaction)
-                let count = max(0, (reactions[reaction]?.int ?? 0) + (alreadyApplied ? 0 : kind == "reacted" ? 1 : -1))
-                if count == 0 { reactions.removeValue(forKey: reaction) } else { reactions[reaction] = .number(Double(count)) }
+                let alreadyApplied = ownEvent && (kind == "reacted" ? CustomEmoji.sameReaction(value["myReaction"].string, reaction) : !CustomEmoji.sameReaction(value["myReaction"].string, reaction))
+                let count = max(0, (reactions[reactionKey]?.int ?? 0) + (alreadyApplied ? 0 : kind == "reacted" ? 1 : -1))
+                if count == 0 { reactions.removeValue(forKey: reactionKey) } else { reactions[reactionKey] = .number(Double(count)) }
                 map["reactions"] = .object(reactions)
                 map["reactionCount"] = .number(Double(reactions.values.reduce(0) { $0 + $1.int }))
                 // A delayed removal of A must not clear B after an authoritative readback.
-                if ownEvent && !alreadyApplied { map["myReaction"] = kind == "reacted" ? .string(reaction) : .null }
+                if ownEvent && !alreadyApplied { map["myReaction"] = kind == "reacted" ? .string(reactionKey) : .null }
                 if let name = body["emoji"]["name"].string, let url = body["emoji"]["url"].string {
                     var emojis = value["reactionEmojis"].object; emojis[name] = .string(url); map["reactionEmojis"] = .object(emojis)
                 }
@@ -116,10 +117,15 @@ public struct TimelineState: Sendable {
             deleted.reduce(record) { result, id in NoteStreamEvent(id: id, kind: "deleted", body: .null).applying(to: result, accountID: accountID) }
         }
     }
-    public mutating func page(_ items: [Record], older: Bool, preferences: TimelinePreferences, accountID: String?) {
+    public mutating func page(_ items: [Record], older: Bool, preferences: TimelinePreferences, accountID: String?, replacing: Bool = false) {
         let values = cleaned(items, accountID: accountID).filter { preferences.accepts($0, accountID: accountID) }
-        notes = Records.merge(notes, values, limit: max(2_000, notes.count + values.count))
-        if older || olderCursor == nil { olderCursor = items.last?.id ?? olderCursor }
+        if replacing && !older {
+            notes = Records.merge([], values, limit: max(2_000, values.count))
+            olderCursor = items.last?.id
+        } else {
+            notes = Records.merge(notes, values, limit: max(2_000, notes.count + values.count))
+            if older || olderCursor == nil { olderCursor = items.last?.id ?? olderCursor }
+        }
         let visibleIDs = Set(notes.map(\.id)); pending.removeAll { visibleIDs.contains($0.id) }
     }
     public mutating func receive(_ note: Record, atTop: Bool, preferences: TimelinePreferences, accountID: String?) {

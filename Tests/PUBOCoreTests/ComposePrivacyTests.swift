@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import PUBOCore
 
@@ -52,5 +53,27 @@ final class ComposePrivacyTests: XCTestCase {
     func testAuthorFallbackAndSelfReply() {
         let note = Record(.object(["visibility": .string("specified"), "user": .object(["id": .string("me")]), "visibleUserIds": .strings(["friend"])]))
         XCTAssertEqual(ComposePrivacy.replyRecipientIDs(note, accountID: "me"), ["friend"])
+    }
+    func testDraftKeysDistinguishReplyQuoteChannelAndNew() {
+        let replyKey = ComposePrivacy.draftKey(replyID: "n1", quoteID: nil, channelID: nil)
+        let quoteKey = ComposePrivacy.draftKey(replyID: nil, quoteID: "n1", channelID: nil)
+        let channelKey = ComposePrivacy.draftKey(replyID: nil, quoteID: nil, channelID: "n1")
+        let newKey = ComposePrivacy.draftKey(replyID: nil, quoteID: nil, channelID: nil)
+
+        XCTAssertEqual(replyKey, "compose-reply-n1")
+        XCTAssertEqual(quoteKey, "compose-quote-n1")
+        XCTAssertEqual(channelKey, "compose-channel-n1")
+        XCTAssertEqual(newKey, "compose-new")
+        XCTAssertEqual(Set([replyKey, quoteKey, channelKey, newKey]).count, 4)
+
+        XCTAssertEqual(ComposePrivacy.draftKey(replyID: "r1", quoteID: "q1", channelID: "c1"), "compose-reply-r1")
+        XCTAssertEqual(ComposePrivacy.draftKey(replyID: nil, quoteID: "q1", channelID: "c1"), "compose-quote-q1")
+        XCTAssertEqual(ComposePrivacy.draftKey(replyID: "", quoteID: "q1", channelID: "c1"), "compose-quote-q1")
+        XCTAssertEqual(ComposePrivacy.draftKey(replyID: "", quoteID: "", channelID: "c1"), "compose-channel-c1")
+        XCTAssertEqual(ComposePrivacy.draftKey(replyID: "", quoteID: "", channelID: ""), "compose-new")
+
+        for key in [replyKey, quoteKey, channelKey, newKey] {
+            XCTAssertNotNil(key.range(of: "^[a-zA-Z0-9_-]+$", options: .regularExpression))
+        }
     }
 }

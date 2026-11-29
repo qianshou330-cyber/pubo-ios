@@ -30,6 +30,163 @@ actor PublicImageDecodeBudget {
     func release() { active = max(0, active - 1) }
 }
 
+private final class PublicMediaDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let shared = PublicMediaDownloader()
+
+    private final class PendingDownload: @unchecked Sendable {
+        let limit: Int
+        var buffer = Data()
+        var continuation: CheckedContinuation<Data, Error>?
+        var failureOverride: Error?
+        var cancelled = false
+        init(limit: Int) { self.limit = limit }
+    }
+
+    private let lock = NSLock()
+    private var pending: [Int: PendingDownload] = [:]
+    private var session: URLSession!
+
+    private override init() {
+        super.init()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 60
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }
+
+    func data(_ url: URL, limit: Int) async throws -> Data {
+        guard safeMediaURL(url.absoluteString) != nil else { throw APIError.invalidResponse }
+        guard limit >= 0 else { throw APIError(code: "FILE_TOO_LARGE", message: "媒体超过预览限制。") }
+        try Task.checkCancellation()
+        let task = session.dataTask(with: url)
+        let state = PendingDownload(limit: limit)
+        let taskID = task.taskIdentifier
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if register(state: state, continuation: continuation, for: taskID) {
+                    task.resume()
+                } else {
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            let continuation = cancelPending(state: state, for: taskID)
+            task.cancel()
+            continuation?.resume(throwing: CancellationError())
+        }
+    }
+
+    private func register(state: PendingDownload, continuation: CheckedContinuation<Data, Error>, for taskID: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if state.cancelled { return false }
+        state.continuation = continuation
+        pending[taskID] = state
+        return true
+    }
+
+    private func cancelPending(state: PendingDownload, for taskID: Int) -> CheckedContinuation<Data, Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        state.cancelled = true
+        pending.removeValue(forKey: taskID)
+        let continuation = state.continuation
+        state.continuation = nil
+        return continuation
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        if safeMediaURL(request.url?.absoluteString) != nil {
+            completionHandler(request)
+            return
+        }
+        lock.lock()
+        if let state = pending[task.taskIdentifier], state.failureOverride == nil {
+            state.failureOverride = APIError.invalidResponse
+        }
+        lock.unlock()
+        completionHandler(nil)
+        task.cancel()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              safeMediaURL(response.url?.absoluteString) != nil else {
+            lock.lock()
+            if let state = pending[dataTask.taskIdentifier], state.failureOverride == nil {
+                state.failureOverride = APIError.invalidResponse
+            }
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        var allowed = true
+        lock.lock()
+        if let state = pending[dataTask.taskIdentifier] {
+            if response.expectedContentLength > Int64(state.limit) {
+                state.failureOverride = APIError(code: "FILE_TOO_LARGE", message: "媒体超过预览限制。")
+                allowed = false
+            } else if response.expectedContentLength > 0 {
+                state.buffer.reserveCapacity(min(state.limit, Int(response.expectedContentLength)))
+            }
+        } else {
+            allowed = false
+        }
+        lock.unlock()
+        completionHandler(allowed ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        var exceeded = false
+        lock.lock()
+        if let state = pending[dataTask.taskIdentifier] {
+            if state.failureOverride != nil {
+                exceeded = true
+            } else if data.count > state.limit - state.buffer.count {
+                state.failureOverride = APIError(code: "FILE_TOO_LARGE", message: "媒体超过预览限制。")
+                state.buffer.removeAll(keepingCapacity: false)
+                exceeded = true
+            } else {
+                state.buffer.append(data)
+            }
+        } else {
+            exceeded = true
+        }
+        lock.unlock()
+        if exceeded { dataTask.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let outcome: (CheckedContinuation<Data, Error>, Result<Data, Error>)?
+        lock.lock()
+        if let state = pending.removeValue(forKey: task.taskIdentifier), let continuation = state.continuation {
+            state.continuation = nil
+            let result: Result<Data, Error>
+            if let overrideError = state.failureOverride {
+                result = .failure(overrideError)
+            } else if let error {
+                if (error as? URLError)?.code == .cancelled {
+                    result = .failure(CancellationError())
+                } else {
+                    result = .failure(error)
+                }
+            } else {
+                result = .success(state.buffer)
+            }
+            state.buffer.removeAll(keepingCapacity: false)
+            outcome = (continuation, result)
+        } else {
+            outcome = nil
+        }
+        lock.unlock()
+        if let (continuation, result) = outcome {
+            continuation.resume(with: result)
+        }
+    }
+}
+
 enum PublicImageDecoder {
     private static let registered: Void = { SDImageCodersManager.shared.addCoder(SDImageAWebPCoder.shared) }()
     static func decode(_ data: Data, maxPixel: Int = 720) async throws -> UIImage {
@@ -61,19 +218,7 @@ enum PublicImageDecoder {
         }
     }
     static func data(_ url: URL, limit: Int = 50 * 1024 * 1024) async throws -> Data {
-        guard safeMediaURL(url.absoluteString) != nil else { throw APIError.invalidResponse }
-        let configuration = URLSessionConfiguration.ephemeral; configuration.timeoutIntervalForRequest = 20; configuration.timeoutIntervalForResource = 60
-        let client = URLSession(configuration: configuration); defer { client.invalidateAndCancel() }
-        let (bytes, response) = try await client.bytes(from: url)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, safeMediaURL(response.url?.absoluteString) != nil,
-              response.expectedContentLength <= limit else { throw APIError.invalidResponse }
-        var result = Data(); result.reserveCapacity(min(limit, max(0, Int(response.expectedContentLength))))
-        for try await byte in bytes {
-            if result.count % 16384 == 0 { try Task.checkCancellation() }
-            guard result.count < limit else { throw APIError(code: "FILE_TOO_LARGE", message: "媒体超过预览限制。") }
-            result.append(byte)
-        }
-        return result
+        try await PublicMediaDownloader.shared.data(url, limit: limit)
     }
 }
 
@@ -241,8 +386,9 @@ struct ReactionImage: View {
     var emojis: JSONValue = .null
     var emojiHeight: CGFloat = 24
     var unicodeSize: CGFloat = 18
-    private var name: String { reaction.trimmingCharacters(in: CharacterSet(charactersIn: ":")).replacingOccurrences(of: "@.", with: "") }
-    private var url: URL? { safeMediaURL(emojis[name].string ?? session.emojiURLString(named: name)) }
+    private var url: URL? {
+        safeMediaURL(CustomEmoji.urlString(for: reaction, remoteEmojis: emojis) { session.emojiURLString(named: $0) })
+    }
     var body: some View {
         if reaction.hasPrefix(":"), let url { PublicAnimatedAsset(url: url, emoji: true, emojiHeight: emojiHeight) }
         else { Text(reaction).font(.system(size: unicodeSize)).lineLimit(1) }
