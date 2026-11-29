@@ -22,6 +22,24 @@
   - **未运行/受阻**：本地无 Xcode/iOS 模拟器，Swift 编译与单测、全套 34/34 CI、0 运行时警告扫描与全新 C123 正式未签名 IPA 独立拆包待推送后由 `four-tabs.yml` 验证。
 - **未解决事项与下一步**：Wave 1 CI 验收完成后，待用户确认再推进 Wave 2（19 项世界圈/发帖/富文本/通知/集合 P1）与 Wave 3（后台管理/服务连接 P1 与 P2 收口）。
 
+### C123 精确提交终态
+
+精确 [C123 `bca7b520`](https://github.com/qianshou330-cyber/pubo-ios/commit/bca7b520557835c235901160ca178d98ea2c3938) 的 [CI 46235816188 第 1 次](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46235816188/attempts/1) 于 `2026-11-29 06:57:55Z` 启动、`08:19:49Z` 结束（总墙钟 **81 分 54 秒**，含正式 `package`），整轮结论 **`success`（34 通过、0 失败、0 取消、3 跳过**——全套 9/9 必选门禁、26/26 Apple Silicon 模拟器分片、严格 OCR 189 语料、四栏导航 89/89 实屏证据与正式 `package` 100% 一次全绿通过）。
+
+- **全量日志扫描（34/34 已执行作业）**：**0 份 `Complete Issue Description.txt`**、**0 处 `_UIReparentingView` 运行时警告**、**0 次 `Modifying state during view update`**、**0 次 `[PRETEST-RECOVERY]` / `Code=18` 握手死亡**、**0 次 `simctl list` 超时**。
+- **通过项（34/34）**：
+  - `checks`（`141261490921`）：Swift **237/237**、Python **313/313**（含新增 `test_c123_wave1_audit_contracts.py` **3/3**）、Node **2/2**；
+  - `build-sim-tests`（`141261748572`）、`ocr-validation`（`141261748582`）、`h5-chat-reference`（`141261748576`）、`diagnostic-timeline-capture-host`（`141261491142`）、`candidate-package`（`141261748629`）；
+  - `chat-presentation` 4/4、`chat-alignment` 4/4、`navigation` 4/4 + `navigation-evidence`（双机各 **89 张 PNG `PASS`**）、`legacy-regression` 2/2、`video-poster` 2/2、`messages-redesign` 2/2、`diagnostic-private-back` 2/2、`diagnostic-room-back` 2/2、`diagnostic-world-scroll` 4/4 与正式 **`package`**（[141278496930](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46235816188/job/141278496930)）。
+- **失败项**：**无（0 项）**。
+- **跳过项（3/37）**：仅 3 项手动 `workflow_dispatch` 可选诊断。
+- **C123 正式未签名 IPA 独立拆包核验**：
+  - 产物：[four-tabs-iphone-unsigned-bca7b520557835c235901160ca178d98ea2c3938（ID `15302237701`）](https://github.com/qianshou330-cyber/pubo-ios/actions/runs/46235816188/artifacts/15302237701)，到期 `2026-12-13T08:19:43Z`；
+  - 文件：`PUBO-0.10.0-148-iphoneos-arm64-unsigned.ipa`，大小 **`5,914,316` B**，SHA-256 **`e5a180d7afa266d26c736591eb33f897f4fed3a50cb4fde0b2fd548223769661`**；
+  - `source-sha.txt == bca7b520557835c235901160ca178d98ea2c3938`，`device-package.json` 为 `status: PASS`、`codesign: UNSIGNED`、`exportComplianceExempt: true`、`releaseHygiene: PASS`、`loginBackground: STATIC_NO_VIDEO_OR_POSTER`；
+  - 独立拆包核实 `Payload/PUBO.app/` 仅含 13 项纯生产文件（0 测试素材、0 `_CodeSignature`），`Info.plist` 确认 `ITSAppUsesNonExemptEncryption = False`、`PUBOAPNSEnvironment = production`、`MinimumOSVersion = 17.0`，Release Mach-O（`25,889,104` B）中 `FixtureTransport` / `--ui-testing` / `systemUptime` / `misskey-hub.net` 均 **0 处**，且实证包含 `retryStart`（28 处）、`auth.restoreRetry`（1 处）、`hideChat`（1 处）、`hideRoom`（1 处）、`clearContext`（1 处）、`read:clip-favorite`（1 处）、`write:clip-favorite`（1 处）、`InterruptionToken`（16 处）以及 C122/C121/C117/C113 全部生产符号。
+- **未验证项**：物理 iPhone 实机装机核验（跨弹层私信不串发、投票与头像装饰删项、首次点私信图片「保存到相册」、Face ID 自动填充与单机 2FA 绑定、锁屏冷启动保通知与群聊推送直达、扫一扫切我的二维码暂停后台镜头、编辑资料附加项不误删、认证撤回无报错等，见 `docs/RELEASE_PREFLIGHT.md`）。
+
 ## 2026-11-28 / C122 候选（全新安装与卸载重装自动清理 iOS Keychain 残留账号凭据，同时完整保留老版本原地覆盖升级登录态）
 
 - **问题、复现与实测证据**：
